@@ -21,17 +21,6 @@ class DependencyContainer {
     let dynamicMenuLoader: DynamicMenuLoader
     let hotkeyCenter: HotkeyCenter
     let approvalGate: ApprovalGate
-    /// launcha's search state, shared by its panel and Settings.
-    @MainActor private(set) lazy var launchaModel = LaunchaModel(historyStore: LaunchaHistoryStore(),
-                                                                 consent: LaunchaConsentStore())
-
-    /// The micro-app flow. `approvalGate` starts micro-apps through it.
-    @MainActor private(set) lazy var microAppFlow: MicroAppFlowController = {
-        let flow = MicroAppFlowController(gate: approvalGate)
-        approvalGate.microApps = flow
-        return flow
-    }()
-
     /// The loaded micro-apps, for the config editor's picker.
     let microAppDirectory = MicroAppDirectory()
 

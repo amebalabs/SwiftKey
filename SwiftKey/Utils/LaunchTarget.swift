@@ -28,10 +28,10 @@ enum LaunchTarget: Equatable {
 
     /// Opens the app; an app that is already running comes to the front.
     @MainActor
-    func open(workspace: NSWorkspace = .shared) {
+    @discardableResult func open(workspace: NSWorkspace = .shared) -> Bool {
         guard let url = resolve(workspace: workspace) else {
             AppLogger.app.error("Application not found: \(String(describing: self), privacy: .public)")
-            return
+            return false
         }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
@@ -40,5 +40,6 @@ enum LaunchTarget: Equatable {
                 AppLogger.app.error("Could not open \(url.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
             }
         }
+        return true
     }
 }

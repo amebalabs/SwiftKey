@@ -76,12 +76,30 @@ class KeyboardManager: DependencyInjectable, ObservableObject {
     ) async -> KeyPressResult {
         logger.debug("Key pressed: \(key, privacy: .public)")
 
-        // Update UI state on main actor
-        await MainActor.run {
-            menuState.currentKey = key
+        let resolved = await MainActor.run { () -> String? in
             menuState.hint = nil
             onKeyInput?()
+            if ["up", "down", "left", "right"].contains(key) {
+                menuState.moveSelection(by: key == "up" || key == "left" ? -1 : 1)
+                return nil
+            }
+            let keys = menuState.currentMenu.compactMap { SequenceKey.normalize($0.key) }
+            var input = key
+            let shifted = "shift+" + key.lowercased()
+            if modifierFlags?.contains(.shift) == true, keys.contains(shifted),
+               key.count > 1 || !keys.contains(key) {
+                input = shifted
+            } else if !keys.contains(key) {
+                if key == "return", let selected = menuState.selectedItem {
+                    input = SequenceKey.normalize(selected.key) ?? selected.key
+                } else if modifierFlags?.contains(.shift) == true, keys.contains(key.lowercased()) {
+                    input = key.lowercased()
+                }
+            }
+            menuState.currentKey = input
+            return input
         }
+        guard let key = resolved else { return .none }
 
         if key == "." {
             let result = await handleLastActionRepeat()
@@ -150,6 +168,7 @@ class KeyboardManager: DependencyInjectable, ObservableObject {
             items: MenuItemTree.build(menuState.rootMenu).items,
             openAt: menuState.keyPath,
             levels: menuState.menuStack.map { MenuItemTree.build($0).items },
+            unknownKey: configManager.launcherConfig.unknownKey,
             // Only the panel and the corner toast can stay open after an action.
             stickyAllowed: overlayStyle == .panel || overlayStyle == .cornerToast
         )
@@ -179,8 +198,8 @@ class KeyboardManager: DependencyInjectable, ObservableObject {
         case .none:
             // ⌘↑ at the top level stays where it is.
             return key == "cmd+up" ? .up : .none
-        case .reject(let rejected, _):
-            return .error(key: rejected)
+        case .reject(let rejected, let closed):
+            return closed ? .escape : .error(key: rejected)
         case .run(let node), .runAndStay(let node):
             guard let item = await MainActor.run(body: { menuItem(for: node) }),
                   item.actionClosure != nil || item.microAppID != nil else {

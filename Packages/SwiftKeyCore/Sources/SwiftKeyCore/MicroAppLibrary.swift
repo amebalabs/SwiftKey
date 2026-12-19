@@ -1,3 +1,4 @@
+import BobukCore
 import Foundation
 
 /// The text of one library file, as read: part of the approval of every micro-app that uses it.
@@ -88,6 +89,15 @@ extension Array where Element == MicroAppLibrarySource {
 extension MicroApp {
     /// The steps of the micro-app and, in place of each `call`, the steps of its library, also nested.
     public var allSteps: [MicroAppStep] { steps.flattened }
+
+    /// Includes templates in nested library calls.
+    public var readsClipboardHistory: Bool {
+        allSteps.contains { step in
+            step.templates.contains { template in
+                template.variables.contains { if case .clipboard = $0 { return true }; return false }
+            }
+        }
+    }
 }
 
 extension Array where Element == MicroAppStep {
@@ -158,7 +168,7 @@ enum MicroAppInheritance {
     }
 
     /// Keys of a micro-app that its library cannot give.
-    static let ownKeys: Set<String> = ["format", "inherit", "id", "name", "hidden", "remember"]
+    static let ownKeys: Set<String> = ["format", "inherit", "id", "name", "hidden", "icon", "remember"]
 
     /// The library's keys (without `format`), then the file's keys over them:
     /// - `params`: a param with the same `name` takes the file's keys over the library's; new ones are added;

@@ -1,3 +1,4 @@
+import BobukCore
 import Foundation
 
 /// A micro-app: one shell command or a list of steps, with a name, parameters, an input and an output.
@@ -25,10 +26,14 @@ public struct MicroApp: Equatable, Sendable {
         /// In file order, without duplicates.
         public var targets: [OutputTarget]
         public var style: OutputStyle
+        /// Console output kept as a terminal screen (`ConsoleScreen`): cursor moves and erase codes
+        /// redraw it. Only with `console`.
+        public var terminal: Bool
 
-        public init(targets: [OutputTarget], style: OutputStyle = .markdown) {
+        public init(targets: [OutputTarget], style: OutputStyle = .markdown, terminal: Bool = false) {
             self.targets = targets
             self.style = style
+            self.terminal = terminal
         }
     }
 
@@ -69,6 +74,8 @@ public struct MicroApp: Equatable, Sendable {
     public var tools: [String]
     /// Not listed in launcha; still starts from a key binding.
     public var hidden: Bool
+    /// From the `icon` key; `nil` when the file has none. `microIcons` of the config wins over it.
+    public var icon: MicroIcon?
     /// Offer the last used parameter values next time (default `true`).
     public var remember: Bool
     public var params: [Param]
@@ -130,7 +137,7 @@ public struct MicroApp: Equatable, Sendable {
     }
 
     /// What the approval panel shows: the command of a `command` file, the whole text of a `steps`
-    /// file, then the text of every library it uses. What the file itself runs is always shown.
+    /// file, then the text of every library it uses.
     public var approvalText: String {
         let own = source.isEmpty ? (command ?? "") : source
         return libraries.reduce(own) { text, library in
@@ -212,51 +219,57 @@ public enum MicroAppChecker {
     public static let maxFileSize = 256 * 1024
     public static var tooLargeMessage: String { "the file is larger than \(maxFileSize / 1024) KB" }
     public static let notUTF8Message = "the file is not UTF-8 text"
-    public static let topKeys = ["format", "inherit", "id", "name", "description", "tools", "hidden", "remember", "timeout", "params",
+    public static let topKeys = ["format", "inherit", "id", "name", "description", "tools", "hidden", "icon", "remember", "timeout", "params",
                                  "context", "input", "command", "steps", "output"]
     /// The keys of a library file (`libs/NAME.yaml`).
     public static let libraryKeys = ["format", "description", "tools", "timeout", "params", "context", "input", "steps", "output"]
     public static let requiredTopKeys = ["format", "description", "input"]
-    /// The longest `timeout` a file can ask for, in seconds.
+    /// The default longest `timeout` a file can ask for, in seconds.
     public static let maxTimeLimit = 300
     /// Keys every step can have, besides its kind key.
     public static let stepCommonKeys = ["id", "stdin", "timeout", "stream", "params"]
     /// Keys of each step kind, besides the kind key and `stepCommonKeys`.
     public static let stepKeys: [MicroAppStep.Kind: [String]] = [
         .command: ["env"], .python: ["env"],
-        .url: ["method", "query", "headers", "body", "form"],
-        .ai: ["provider", "model", "key", "system", "base_url", "temperature", "max_tokens"],
-        .text: [], .json: [], .open: ["app"], .notify: ["title"], .call: [], .keys: [], .paste: [],
+        .url: ["method", "query", "headers", "body", "form", "proxy"],
+        .ai: ["provider", "model", "key", "system", "base_url", "temperature", "max_tokens", "effort", "proxy"],
+        .chatta: ["agent", "model", "effort", "system", "access", "cwd"],
+        .preview: [], .lowkey: ["action", "label", "file", "field", "value", "as"], .text: [], .json: [], .open: ["app"], .notify: ["title"], .call: [], .keys: [], .paste: [],
+        .choose: ["details"], .ask: ["default", "placeholder", "multiline", "required"],
     ]
     /// The most key presses of one `keys` step.
     public static let maxKeyPresses = 100
     public static let paramKeys = ["name", "type", "required", "default", "choices", "prompt"]
     public static let paramTypes = ["text", "choice"]
-    public static let outputKeys = ["to", "as"]
+    public static let outputKeys = ["to", "as", "terminal"]
 
     /// `fileName` is the file name or path; its last component is used in issues and gives the id
     /// when the file has none.
     public static func check(_ text: String, fileName: String,
-                             libraries: MicroAppLibraries = MicroAppLibraries()) -> Result<MicroApp, MicroAppFailure> {
-        check(text, file: (fileName as NSString).lastPathComponent, mode: .app, libraries: libraries, stack: [])
+                             libraries: MicroAppLibraries = MicroAppLibraries(),
+                             maxTimeLimit: Int = MicroAppChecker.maxTimeLimit) -> Result<MicroApp, MicroAppFailure> {
+        check(text, file: (fileName as NSString).lastPathComponent, mode: .app, libraries: libraries, stack: [],
+              maxTimeLimit: maxTimeLimit)
     }
 
     /// Checks a library file on its own. `fileName` is shown in messages, such as
     /// `libs/translate.yaml`; the library name is the file name without `.yaml`.
     public static func checkLibrary(_ text: String, fileName: String,
-                                    libraries: MicroAppLibraries = MicroAppLibraries()) -> Result<MicroAppLibrary, MicroAppFailure> {
+                                    libraries: MicroAppLibraries = MicroAppLibraries(),
+                                    maxTimeLimit: Int = MicroAppChecker.maxTimeLimit) -> Result<MicroAppLibrary, MicroAppFailure> {
         let name = ((fileName as NSString).lastPathComponent as NSString).deletingPathExtension
         let source = MicroAppLibrarySource(name: name, file: fileName, text: text)
-        return checkLibrary(source, libraries: libraries, stack: [])
+        return checkLibrary(source, libraries: libraries, stack: [], maxTimeLimit: maxTimeLimit)
     }
 
     static func checkLibrary(_ source: MicroAppLibrarySource, libraries: MicroAppLibraries,
-                             stack: [String]) -> Result<MicroAppLibrary, MicroAppFailure> {
+                             stack: [String], maxTimeLimit: Int = MicroAppChecker.maxTimeLimit) -> Result<MicroAppLibrary, MicroAppFailure> {
         guard MicroAppLibraries.isName(source.name) else {
             let issue = MicroAppIssue(file: source.file, line: 1, message: "the library name `\(source.name)` must be kebab-case (a-z and 0-9 words joined by `-`)")
             return .failure(MicroAppFailure(issues: [issue]))
         }
-        switch check(source.text, file: source.file, mode: .library(source.name), libraries: libraries, stack: stack + [source.name]) {
+        switch check(source.text, file: source.file, mode: .library(source.name), libraries: libraries,
+                     stack: stack + [source.name], maxTimeLimit: maxTimeLimit) {
         case .failure(let failure):
             return .failure(failure)
         case .success(let app):
@@ -274,12 +287,13 @@ public enum MicroAppChecker {
     }
 
     private static func check(_ text: String, file: String, mode: Mode, libraries: MicroAppLibraries,
-                              stack: [String]) -> Result<MicroApp, MicroAppFailure> {
+                              stack: [String], maxTimeLimit: Int) -> Result<MicroApp, MicroAppFailure> {
         var run = Run(file: file)
         run.text = text
         run.mode = mode
         run.libraries = libraries
         run.stack = stack
+        run.maxTimeLimit = max(1, maxTimeLimit)
         let root: YAMLNode
         do {
             root = try YAMLSubset.parse(text)
@@ -337,6 +351,8 @@ public enum MicroAppChecker {
         var inherited: (line: Int, file: String)?
         /// The sources of the file's `context` list, known before its steps are checked.
         var declaredContext: [MicroAppContextSource] = []
+        /// Maximum allowed `timeout` in seconds.
+        var maxTimeLimit = MicroAppChecker.maxTimeLimit
 
         init(file: String) { self.file = file }
 
@@ -369,7 +385,7 @@ public enum MicroAppChecker {
                 fail(line, "no library `\(name)`: add the file `\(MicroAppLibraries.file(for: name))` next to the micro-apps")
                 return nil
             }
-            switch MicroAppChecker.checkLibrary(source, libraries: libraries, stack: stack) {
+            switch MicroAppChecker.checkLibrary(source, libraries: libraries, stack: stack, maxTimeLimit: maxTimeLimit) {
             case .failure(let failure):
                 let first = failure.issues.first.map { "\($0.file):\($0.line): \($0.message)" } ?? "problems"
                 let more = failure.issues.count > 1 ? " (+\(failure.issues.count - 1) more)" : ""
@@ -497,10 +513,15 @@ public enum MicroAppChecker {
             self.parsedHidden = parsedHidden
             let hidden = parsedHidden ?? false
             let remember = top["remember"].flatMap { bool($0.value, "remember") } ?? true
+            var icon: MicroIcon?
+            if let e = top["icon"], let text = string(e.value, "icon") {
+                icon = MicroIcon(text)
+                if icon == nil { fail(e.value.line, "`icon` must be \(MicroIcon.rule)") }
+            }
             var timeLimit = MicroAppRunRules.timeLimit
             var timeOK = true
             if let e = top["timeout"] {
-                if let seconds = seconds(e.value, "timeout", max: MicroAppChecker.maxTimeLimit) { timeLimit = seconds } else { timeOK = false }
+                if let seconds = seconds(e.value, "timeout", max: maxTimeLimit) { timeLimit = seconds } else { timeOK = false }
             }
             let params = top["params"].map { checkParams($0.value) } ?? []
             if let e = top["context"] { declaredContext = checkContext(e.value) }
@@ -546,13 +567,17 @@ public enum MicroAppChecker {
             let kept = params.filter { !dropped.contains($0.param.name) }
             guard let id, let description, let input, let steps, let output, timeOK, issues.isEmpty else { return nil }
             if let command {
-                return MicroApp(id: id, name: name, description: description, tools: tools, hidden: hidden, remember: remember,
-                                params: kept.map(\.param), context: declaredContext, input: input, command: command, output: output,
-                                timeLimit: timeLimit)
+                var app = MicroApp(id: id, name: name, description: description, tools: tools, hidden: hidden, remember: remember,
+                                   params: kept.map(\.param), context: declaredContext, input: input, command: command, output: output,
+                                   timeLimit: timeLimit)
+                app.icon = icon
+                return app
             }
-            return MicroApp(id: id, name: name, description: description, tools: tools, hidden: hidden, remember: remember,
-                            params: kept.map(\.param), context: declaredContext, input: input, steps: steps, output: output,
-                            timeLimit: timeLimit, source: text)
+            var app = MicroApp(id: id, name: name, description: description, tools: tools, hidden: hidden, remember: remember,
+                               params: kept.map(\.param), context: declaredContext, input: input, steps: steps, output: output,
+                               timeLimit: timeLimit, source: text)
+            app.icon = icon
+            return app
         }
 
         /// A file with `inherit`: its library and the file merged, then checked as one micro-app.
@@ -750,6 +775,7 @@ public enum MicroAppChecker {
                 ("${steps.", "read a step output as `\"$TING_STEP_ID\"`"),
                 ("${input", "the input of the step is its stdin"),
                 ("${keychain.", "put the secret into a variable with `env:` and read that variable"),
+                ("${clipboard[", "put the history item into a variable with `env:` and read that variable"),
                 ("${context.", "read a context value as `\"$TING_CONTEXT_SOURCE_FIELD\"`, such as `\"$TING_CONTEXT_APP_NAME\"`"),
             ]
             for (prefix, hint) in hints {
@@ -973,6 +999,32 @@ public enum MicroAppChecker {
                 let target = template(value, k, ctx: &ctx, usage: &usage)
                 let app = keys["app"].flatMap { template($0.value, "\(what).app", ctx: &ctx, usage: &usage) }
                 if let target { action = .open(target: target, app: app) }
+            case .preview:
+                guard let raw = string(value, k), let style = MicroApp.OutputStyle(rawValue: raw) else {
+                    fail(line, "preview needs markdown, text, code or console"); return nil
+                }
+                action = .preview(style)
+            case .lowkey:
+                guard let entry = keys["action"], let verb = string(entry.value, "\(what).action"),
+                      ["open", "toggle", "hide", "rewind", "click", "upload", "save-pdf", "inspect", "status", "fill", "select", "wait"].contains(verb) else {
+                    fail(line, "\(what): missing or unknown lowkey action")
+                    return nil
+                }
+                let required = ["click": ["label"], "upload": ["file"], "save-pdf": ["file"], "fill": ["field", "value"], "select": ["field", "value"]][verb] ?? []
+                let optional = ["upload": ["field"], "wait": ["label"], "inspect": ["as"], "status": ["as"]][verb] ?? []
+                let names = required + optional
+                for key in ["label", "file", "field", "value", "as"] where keys[key] != nil && !names.contains(key) {
+                    fail(line, "\(what): `\(key)` does not apply to `\(verb)`")
+                }
+                for key in required where keys[key] == nil { fail(line, "\(what): `\(verb)` needs `\(key)`") }
+                if let entry = keys["as"], string(entry.value, k) != "json" { fail(line, "\(what): use as: json") }
+                var arguments: [MicroAppTemplate] = []
+                for key in names where key != "as" {
+                    if let e = keys[key], let t = template(e.value, k, oneLine: key != "value", nonEmpty: key != "value", ctx: &ctx, usage: &usage) { arguments.append(t) }
+                }
+                if let alias = template(value, k, ctx: &ctx, usage: &usage) {
+                    action = .lowkey(alias: alias, action: verb, arguments: arguments, json: keys["as"] != nil)
+                }
             case .notify:
                 let message = template(value, k, oneLine: false, ctx: &ctx, usage: &usage)
                 let title = keys["title"].flatMap { template($0.value, "\(what).title", ctx: &ctx, usage: &usage) }
@@ -981,6 +1033,8 @@ public enum MicroAppChecker {
                 action = checkURL(value, keys: keys, what: what, ctx: &ctx, usage: &usage).map { .url($0) }
             case .ai:
                 action = checkAI(value, keys: keys, what: what, line: line, ctx: &ctx, usage: &usage).map { .ai($0) }
+            case .chatta:
+                action = checkChatta(value, keys: keys, what: what, ctx: &ctx, usage: &usage).map { .chatta($0) }
             case .call:
                 if let name = string(value, k), let library = library(name, line: value.line) {
                     let argumentLines = keys["params"].map { fieldLines($0.value) } ?? []
@@ -993,6 +1047,24 @@ public enum MicroAppChecker {
                 action = checkKeys(value, what: k).map { .keys($0) }
             case .paste:
                 action = template(value, k, oneLine: false, ctx: &ctx, usage: &usage).map { .paste($0) }
+            case .choose:
+                let details = keys["details"].flatMap { bool($0.value, "\(what).details") } ?? false
+                // An empty prompt (`choose: ""`) shows the list without a heading.
+                action = template(value, k, nonEmpty: false, ctx: &ctx, usage: &usage).map { .choose($0, details: details) }
+            case .ask:
+                let prompt = template(value, k, ctx: &ctx, usage: &usage)
+                let initial = keys["default"].flatMap {
+                    template($0.value, "\(what).default", oneLine: false, nonEmpty: false, ctx: &ctx, usage: &usage)
+                }
+                let placeholder = keys["placeholder"].flatMap {
+                    template($0.value, "\(what).placeholder", nonEmpty: false, ctx: &ctx, usage: &usage)
+                }
+                let multiline = keys["multiline"].flatMap { bool($0.value, "\(what).multiline") } ?? false
+                let required = keys["required"].flatMap { bool($0.value, "\(what).required") } ?? true
+                if let prompt {
+                    action = .ask(.init(prompt: prompt, defaultValue: initial, placeholder: placeholder,
+                                        multiline: multiline, required: required))
+                }
             }
             guard issues.count == before, let action else { return nil }
             return MicroAppStep(id: id, action: action, stdin: stdin, env: env, timeLimit: stepTime, stream: stream, params: stepParams,
@@ -1091,8 +1163,9 @@ public enum MicroAppChecker {
                     fail(e.value.line, "\(what): a \(m) request cannot have a `body` or `form`")
                 }
             }
+            let proxy = checkProxy(keys, what: what)
             guard issues.count == before, let url else { return nil }
-            return MicroAppStep.URLRequestStep(url: url, method: method, query: query, headers: headers, body: body)
+            return MicroAppStep.URLRequestStep(url: url, method: method, query: query, headers: headers, body: body, proxy: proxy)
         }
 
         mutating func checkAI(_ value: YAMLNode, keys: [String: YAMLEntry], what: String, line: Int, ctx: inout TemplateContext,
@@ -1126,9 +1199,53 @@ public enum MicroAppChecker {
             if let e = keys["max_tokens"], let literal = maxTokens?.literalText, (Int(literal) ?? 0) < 1 {
                 fail(e.value.line, "`\(what).max_tokens` must be a whole number above 0")
             }
+            let effort = keys["effort"].flatMap { template($0.value, "\(what).effort", ctx: &ctx, usage: &usage) }
+            if let e = keys["effort"] {
+                if provider == .openai {
+                    fail(e.value.line, "`\(what).effort` works only with `provider: anthropic`")
+                } else if let literal = effort?.literalText, !ChattaSettings.effortChoices.contains(literal.lowercased()) {
+                    fail(e.value.line, "`\(what).effort` must be one of: \(ChattaSettings.effortChoices.joined(separator: ", "))")
+                }
+            }
+            let proxy = checkProxy(keys, what: what)
             guard issues.count == before, let prompt, let provider, let model else { return nil }
             return MicroAppStep.AIStep(prompt: prompt, provider: provider, model: model, key: key, system: system, baseURL: baseURL,
-                                       temperature: temperature, maxTokens: maxTokens)
+                                       temperature: temperature, maxTokens: maxTokens, effort: effort, proxy: proxy)
+        }
+
+        /// `proxy:` of a `url` or `ai` step; `system` when the step has none.
+        mutating func checkProxy(_ keys: [String: YAMLEntry], what: String) -> MicroAppStep.Proxy {
+            guard let e = keys["proxy"] else { return .system }
+            return oneOf(e.value, "\(what).proxy", MicroAppStep.Proxy.allCases.map(\.rawValue))
+                .flatMap(MicroAppStep.Proxy.init) ?? .system
+        }
+
+        mutating func checkChatta(_ value: YAMLNode, keys: [String: YAMLEntry], what: String, ctx: inout TemplateContext,
+                                  usage: inout Usage) -> MicroAppStep.ChattaStep? {
+            let before = issues.count
+            let prompt = template(value, "\(what).chatta", oneLine: false, ctx: &ctx, usage: &usage)
+            let agents = ACPAgentPreset.all.map(\.id)
+            let agent = keys["agent"].flatMap { oneOf($0.value, "\(what).agent", agents) }
+            let model = keys["model"].flatMap { template($0.value, "\(what).model", ctx: &ctx, usage: &usage) }
+            let effort = keys["effort"].flatMap { template($0.value, "\(what).effort", ctx: &ctx, usage: &usage) }
+            if let e = keys["effort"], let literal = effort?.literalText,
+               !ChattaSettings.effortChoices.contains(literal.lowercased()) {
+                fail(e.value.line, "`\(what).effort` must be one of: \(ChattaSettings.effortChoices.joined(separator: ", "))")
+            }
+            let system = keys["system"].flatMap { template($0.value, "\(what).system", oneLine: false, ctx: &ctx, usage: &usage) }
+            var access = MicroAppStep.ChattaStep.Access.text
+            if let e = keys["access"],
+               let raw = oneOf(e.value, "\(what).access", MicroAppStep.ChattaStep.Access.allCases.map(\.rawValue)),
+               let parsed = MicroAppStep.ChattaStep.Access(rawValue: raw) {
+                access = parsed
+            }
+            let cwd = keys["cwd"].flatMap { template($0.value, "\(what).cwd", ctx: &ctx, usage: &usage) }
+            if let e = keys["cwd"], access == .text {
+                fail(e.keyLine, "\(what): `cwd` requires `access: read` or `access: write`")
+            }
+            guard issues.count == before, let prompt else { return nil }
+            return MicroAppStep.ChattaStep(prompt: prompt, agent: agent, model: model, effort: effort, system: system,
+                                           access: access, cwd: cwd)
         }
 
         // MARK: Templates
@@ -1178,7 +1295,7 @@ public enum MicroAppChecker {
                         }
                     case .context(let field):
                         if !useContext(field, shown: "${context.\(field)}", what: what, line: at, usage: &usage) { ok = false }
-                    case .input, .env, .keychain:
+                    case .input, .env, .keychain, .clipboard:
                         break
                     }
                 }
@@ -1272,7 +1389,19 @@ public enum MicroAppChecker {
                     ok = false
                 }
             }
-            return ok ? MicroApp.Output(targets: targets, style: style) : nil
+            var terminal = false
+            if let e = keys["terminal"] {
+                if let value = bool(e.value, "output.terminal") {
+                    terminal = value
+                    if value && style != .console {
+                        fail(e.value.line, "`output.terminal` needs `as: console`")
+                        ok = false
+                    }
+                } else {
+                    ok = false
+                }
+            }
+            return ok ? MicroApp.Output(targets: targets, style: style, terminal: terminal) : nil
         }
     }
 }

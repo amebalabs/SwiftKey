@@ -1,14 +1,13 @@
 import AppKit
 import SwiftUI
 
-/// Manages all application windows (overlay, settings, gallery, onboarding)
+/// Manages all application windows (overlay, gallery, onboarding)
 @MainActor
 final class WindowManager: ObservableObject {
 
     // MARK: - Window References
 
     private(set) var overlayWindow: OverlayWindow?
-    private var settingsWindow: NSWindow?
     private var galleryWindow: NSWindow?
     private var onboardingWindow: NSWindow?
 
@@ -63,34 +62,6 @@ final class WindowManager: ObservableObject {
 
     var isOverlayVisible: Bool {
         overlayWindow?.isVisible == true
-    }
-
-    // MARK: - Settings Window
-
-    func showSettings() {
-        if let existingWindow = settingsWindow, existingWindow.isVisible {
-            existingWindow.makeKeyAndOrderFront(nil)
-            return
-        }
-
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 500, height: 400),
-            styleMask: [.titled, .closable, .miniaturizable],
-            backing: .buffered,
-            defer: false
-        )
-
-        let contentView = SettingsView()
-            .environmentObject(container.settingsStore)
-            .environmentObject(container.configManager)
-
-        window.contentView = NSHostingView(rootView: contentView)
-        window.title = "Settings"
-        window.center()
-        window.makeKeyAndOrderFront(nil)
-
-        settingsWindow = window
-        NSApp.activate(ignoringOtherApps: true)
     }
 
     // MARK: - Gallery Window
@@ -179,7 +150,6 @@ final class WindowManager: ObservableObject {
 
     func hideAllWindows() {
         overlayWindow?.orderOut(nil)
-        settingsWindow?.orderOut(nil)
         galleryWindow?.orderOut(nil)
         onboardingWindow?.orderOut(nil)
     }

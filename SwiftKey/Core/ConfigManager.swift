@@ -19,6 +19,8 @@ class ConfigManager: DependencyInjectable, ObservableObject {
     @Published private(set) var menuItems: [MenuItem] = []
     @Published private(set) var lastError: Error?
 
+    @MainActor private var loadedSource: (url: URL, text: String)?
+    @Published var launcherConfig = LauncherConfig()
     private var lastModificationDate: Date?
 
     // Dependencies - using non-optional since this is a required dependency
@@ -168,6 +170,7 @@ class ConfigManager: DependencyInjectable, ObservableObject {
                             }
                         }
 
+                        loadedSource = (configURL, yamlString)
                         menuItems = config // Update the @Published property
                         menuItemsSubject.send(config) // Explicitly send to subject
                         lastError = nil
@@ -315,10 +318,10 @@ class ConfigManager: DependencyInjectable, ObservableObject {
         .eraseToAnyPublisher()
     }
     
-    func saveConfiguration(_ items: [MenuItem]) -> AnyPublisher<Void, ConfigError> {
+    func saveConfiguration(_ items: [MenuItem], replacing original: [MenuItem]? = nil) -> AnyPublisher<Void, ConfigError> {
         Future { promise in
             Task {
-                let result = await self.saveMenuItems(items)
+                let result = await self.saveMenuItems(items, replacing: original)
                 switch result {
                 case .success:
                     promise(.success(()))
@@ -346,19 +349,6 @@ class ConfigManager: DependencyInjectable, ObservableObject {
             throw validationError
         case .success:
             break
-        }
-
-        // Load the current configuration
-        guard let url = resolveConfigFileURL() else {
-            throw ConfigError.fileNotFound
-        }
-
-        logger.info("Creating backup of menu.yaml before importing snippet...")
-        let backupResult = createBackup(of: url)
-        if case let .failure(error) = backupResult {
-            logger.error("Failed to create backup before snippet import: \(error.localizedDescription)")
-        } else if case let .success(backupURL) = backupResult, let backupURL = backupURL {
-            logger.info("Successfully created backup at \(backupURL.path, privacy: .public) before importing snippet")
         }
 
         var currentConfig = self.menuItems
@@ -409,7 +399,7 @@ class ConfigManager: DependencyInjectable, ObservableObject {
 
             let dateFormatter = DateFormatter()
             dateFormatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
-            let timestamp = dateFormatter.string(from: Date())
+            let timestamp = dateFormatter.string(from: Date()) + "_" + UUID().uuidString
             let fileName = configURL.lastPathComponent
             let backupName = "\(fileName.replacingOccurrences(of: ".yaml", with: ""))_\(timestamp).yaml"
             let backupURL = backupDir.appendingPathComponent(backupName)
@@ -424,19 +414,16 @@ class ConfigManager: DependencyInjectable, ObservableObject {
         }
     }
 
-    func saveMenuItems(_ items: [MenuItem]) async -> Result<Void, ConfigError> {
+    @MainActor
+    func saveMenuItems(_ items: [MenuItem], replacing original: [MenuItem]? = nil) async -> Result<Void, ConfigError> {
         guard let url = resolveConfigFileURL() else {
             return .failure(ConfigError.fileNotFound)
         }
 
-        let backupResult = createBackup(of: url)
-        if case let .failure(error) = backupResult {
-            logger.warning("Failed to create backup: \(error.localizedDescription). Continuing with save.")
+        if let original, (try? createCleanYaml(from: original).get()) != (try? createCleanYaml(from: menuItems).get()) {
+            return .failure(.invalidYamlFormat(message: "This menu was updated while you were editing. Reload before saving.", line: 1, column: 1))
         }
-
-        let yamlResult = await Task {
-            createCleanYaml(from: items)
-        }.value
+        let yamlResult = createCleanYaml(from: items)
 
         // Check for YAML generation errors
         switch yamlResult {
@@ -448,8 +435,23 @@ class ConfigManager: DependencyInjectable, ObservableObject {
 
         case let .success(yamlString):
             do {
-                // Write to file
-                try yamlString.write(to: url, atomically: true, encoding: .utf8)
+                // Compare immediately before writing, on the same actor that publishes loads.
+                // An editor or snippet import must never replace a partially loaded menu.
+                if FileManager.default.fileExists(atPath: url.path) {
+                    let disk = try String(contentsOf: url, encoding: .utf8)
+                    guard let loadedSource, loadedSource.url == url, loadedSource.text.utf8.elementsEqual(disk.utf8) else {
+                        throw ConfigError.invalidYamlFormat(message: "The menu changed on disk or could not be loaded. Reload it before saving.", line: 1, column: 1)
+                    }
+                    let original = try parseYAML(disk).get()
+                    guard original == loadableMenuItems(original) else {
+                        throw ConfigError.invalidYamlFormat(message: "Some keys or hotkeys were skipped. Fix them in the YAML file and reload before saving.", line: 1, column: 1)
+                    }
+                    _ = try createBackup(of: url).get()
+                } else if loadedSource != nil {
+                    throw ConfigError.fileNotFound
+                }
+                try yamlString.write(to: url.resolvingSymlinksInPath(), atomically: true, encoding: .utf8)
+                loadedSource = (url, yamlString)
                 logger.info("Successfully saved \(items.count) menu items to \(url.path, privacy: .public)")
 
                 // Update the menu items on the main actor
@@ -461,6 +463,10 @@ class ConfigManager: DependencyInjectable, ObservableObject {
 
                 return .success(())
             } catch {
+                if let error = error as? ConfigError {
+                    lastError = error
+                    return .failure(error)
+                }
                 logger.error("Failed to save config: \(error.localizedDescription)")
 
                 let wrappedError = ConfigError.readFailed(underlying: error)
@@ -770,6 +776,7 @@ class ConfigManager: DependencyInjectable, ObservableObject {
             return !action.dropFirst("micro://".count).trimmingCharacters(in: .whitespaces).isEmpty
         }
 
+        if LauncherAction(action) != nil { return true }
         let validPrefixes = ["launch://", "open://", "shortcut://", "dynamic://"]
         return validPrefixes.contains { action.hasPrefix($0) }
     }

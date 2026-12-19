@@ -1,3 +1,4 @@
+import BobukCore
 // Runs a micro-app: checks its tools, then runs its steps in the home folder, with the user's
 // login-shell environment and the `TING_<NAME>` variables. A `command` file is one command step.
 // No UI.
@@ -108,6 +109,8 @@ final class MicroAppByteChannel: ChildProcessStdinSource, @unchecked Sendable {
     private var waiters: [CheckedContinuation<Void, Never>] = []
     private var observer: (@Sendable (Data) -> Void)?
     private var errorText = ""
+    /// Console output as shown: fed every chunk, also past the limit.
+    private var screen: ConsoleScreen?
 
     init(limit: Int) {
         self.limit = limit
@@ -118,7 +121,19 @@ final class MicroAppByteChannel: ChildProcessStdinSource, @unchecked Sendable {
         lock.lock(); hasReader = true; lock.unlock()
     }
 
-    /// Called with the whole output so far after each chunk.
+    /// Keeps the output as a console screen as well, which the live panel and the result show.
+    func showAsConsole(limit: Int) {
+        lock.lock(); screen = ConsoleScreen(limit: limit); lock.unlock()
+    }
+
+    /// The console screen, written as text, and whether it dropped output; `nil` when not kept.
+    var console: (text: String, cut: Bool)? {
+        lock.lock(); defer { lock.unlock() }
+        return screen.map { ($0.text, $0.isCut) }
+    }
+
+    /// Called after each chunk with the whole output so far, or with nothing when a console screen
+    /// is kept (read `console` instead).
     func observe(_ observer: @escaping @Sendable (Data) -> Void) {
         lock.lock(); self.observer = observer; lock.unlock()
     }
@@ -128,8 +143,9 @@ final class MicroAppByteChannel: ChildProcessStdinSource, @unchecked Sendable {
         lock.lock()
         if MicroAppRunRules.append(data, to: &everything, limit: limit) { isCut = true }
         if hasReader { pending.append(data) }
+        screen?.feed(data)
         let observer = self.observer
-        let snapshot = observer == nil ? Data() : everything
+        let snapshot = observer == nil || screen != nil ? Data() : everything
         lock.unlock()
         observer?(snapshot)
     }
@@ -216,6 +232,8 @@ public struct MicroAppRunner: Sendable {
     /// The base environment of the steps and the `${NAME}` variables; `nil` uses the login shell's,
     /// or SwiftKey's own when the shell gave none.
     public var environment: [String: String]?
+    /// Snapshot in newest-first order. nil means history access is unavailable.
+    public var clipboardHistory: [String?]?
     public var workingDirectory: String = NSHomeDirectory()
     /// Overrides the time limit of every micro-app (for tests); `nil` uses the file's `timeout`.
     public var timeLimit: TimeInterval?
@@ -226,6 +244,12 @@ public struct MicroAppRunner: Sendable {
     public var keychain: @Sendable (String) throws -> String = { try MicroAppKeychain.password(service: $0) }
     /// Sends the request of a `url` or `ai` step.
     public var http: @Sendable (MicroAppHTTPRequest) async throws -> MicroAppHTTPResponse = { try await MicroAppHTTP.send($0) }
+    /// Default agent/model/effort for `chatta:` steps (`config.chatta`).
+    public var chattaDefaults = ChattaSettings()
+    /// Headless ACP transport for `chatta:` steps. Tests replace it so no real agent runs.
+    public var chatta: @Sendable (MicroAppChattaRequest, @escaping @Sendable (String) async -> Void) async throws -> String = {
+        try await MicroAppChatta.run($0, onChunk: $1)
+    }
     /// Shows the notification of a `notify` step.
     public var notify: @Sendable (_ title: String, _ message: String) async throws -> Void = { try await MicroAppNotifier.post(title: $0, message: $1) }
     /// Opens the URL or file of an `open` step (with an app name, or `nil`).
@@ -233,6 +257,8 @@ public struct MicroAppRunner: Sendable {
     /// Sends the key presses of a `keys` step and the text of a `paste` step to the app where the
     /// micro-app started. `nil`: such a step fails, because only SwiftKey can send them.
     public var keyboard: (@Sendable (MicroAppKeyboardAction) async throws -> Void)?
+    /// Requests an answer from the front end. Headless clients fail explicitly when not supplied.
+    public var interact: (@Sendable (MicroAppInteraction) async throws -> String)?
     /// `true` when `/usr/bin/python3` is a real Python, not the stub that asks for the Command Line Tools.
     public var commandLineToolsInstalled: @Sendable () async -> Bool = { await MicroAppRunner.hasCommandLineTools() }
 
@@ -292,7 +318,8 @@ public struct MicroAppRunner: Sendable {
     /// `xcode-select -p` succeeds only when Xcode or the Command Line Tools are installed.
     public static func hasCommandLineTools() async -> Bool {
         let request = ChildProcessRequest(executable: "/usr/bin/xcode-select", arguments: ["-p"], environment: [:],
-                                          workingDirectory: "/", timeLimit: 5)
+                                          workingDirectory: "/", timeLimit: 5,
+                                          outputLimit: MicroAppRunRules.outputLimit)
         return await ChildProcess.run(request).end == .exited(0)
     }
 }
@@ -310,6 +337,8 @@ struct MicroAppPipeline: Sendable {
     /// `TING_CONTEXT_…` of every source the micro-app and its libraries read.
     let contextEnvironment: [String: String]
     let deadline: Date
+    let waiting: MicroAppWaitingClock
+    let initialWait: TimeInterval
     let limit: TimeInterval
     let progress: (@Sendable (MicroAppRunProgress) -> Void)?
     /// The outputs of the finished steps with an `id`.
@@ -317,7 +346,8 @@ struct MicroAppPipeline: Sendable {
 
     init(runner: MicroAppRunner, app: MicroApp, path: String, base: [String: String], params: [String: String],
          context: MicroAppContext = MicroAppContext(), contextEnvironment: [String: String] = [:],
-         deadline: Date, limit: TimeInterval, progress: (@Sendable (MicroAppRunProgress) -> Void)?) {
+         deadline: Date, limit: TimeInterval, progress: (@Sendable (MicroAppRunProgress) -> Void)?,
+         waiting: MicroAppWaitingClock = MicroAppWaitingClock()) {
         self.runner = runner
         self.app = app
         self.path = path
@@ -326,6 +356,8 @@ struct MicroAppPipeline: Sendable {
         self.context = context
         self.contextEnvironment = contextEnvironment
         self.deadline = deadline
+        self.waiting = waiting
+        self.initialWait = waiting.elapsed
         self.limit = limit
         self.progress = progress
     }
@@ -334,7 +366,9 @@ struct MicroAppPipeline: Sendable {
     static func groups(_ steps: [MicroAppStep]) -> [[Int]] {
         var groups: [[Int]] = []
         for (i, step) in steps.enumerated() {
-            if step.stream, !groups.isEmpty { groups[groups.count - 1].append(i) } else { groups.append([i]) }
+            if step.stream, i > 0, !steps[i - 1].waitsForUser, !groups.isEmpty {
+                groups[groups.count - 1].append(i)
+            } else { groups.append([i]) }
         }
         return groups
     }
@@ -350,6 +384,12 @@ struct MicroAppPipeline: Sendable {
             progress?(MicroAppRunProgress(index: first, count: steps.count, kind: steps[first].kind))
             let channels = group.map { _ in MicroAppByteChannel(limit: runner.outputLimit) }
             for k in 1..<max(1, group.count) { channels[k - 1].attachReader() }
+            let output = channels[channels.count - 1]
+            // Terminal output of the last step is kept as a screen: each chunk costs only its length,
+            // and a step that redraws stays up to date past the output limit.
+            if group.last == steps.count - 1, app.output.terminal {
+                output.showAsConsole(limit: runner.outputLimit)
+            }
             // Delivers the live output held back by the throttle before the run returns, so the
             // last live piece is the whole output and nothing arrives after the result.
             var finishLive: (() -> Void)?
@@ -359,9 +399,9 @@ struct MicroAppPipeline: Sendable {
                 let throttle = MicroAppThrottle(interval: 0.08)
                 let deliver: @Sendable (Data) -> Void = { latest in
                     progress(MicroAppRunProgress(index: first, count: steps.count, kind: kind,
-                                                 liveOutput: MicroAppRunRules.text(latest, cut: true)))
+                                                 liveOutput: output.console?.text ?? MicroAppRunRules.text(latest, cut: true)))
                 }
-                channels[channels.count - 1].observe { data in
+                output.observe { data in
                     throttle.submit(data, deliver: deliver)
                 }
                 finishLive = { throttle.finish(deliver: deliver) }
@@ -378,6 +418,8 @@ struct MicroAppPipeline: Sendable {
                             return (index, nil)
                         } catch let error as MicroAppStepError {
                             return (index, error)
+                        } catch is CancellationError {
+                            return (index, MicroAppStepError(reason: .cancelled))
                         } catch {
                             return (index, .failed("error", "\(error)"))
                         }
@@ -401,9 +443,13 @@ struct MicroAppPipeline: Sendable {
                 // Like `$(…)` in the shell, a step output loses its end line breaks as a variable.
                 if let id = steps[index].id { outputs[id] = MicroAppRunRules.removingEndNewlines(String(decoding: data, as: UTF8.self)) }
             }
-            let (data, cut) = channels[channels.count - 1].output
+            let (data, cut) = output.output
             input = data
-            last = MicroAppRunOutput(stdout: MicroAppRunRules.text(data, cut: cut), stderr: channels[channels.count - 1].stderr, stdoutCut: cut)
+            if let console = output.console {
+                last = MicroAppRunOutput(stdout: console.text, stderr: output.stderr, stdoutCut: console.cut)
+            } else {
+                last = MicroAppRunOutput(stdout: MicroAppRunRules.text(data, cut: cut), stderr: output.stderr, stdoutCut: cut)
+            }
         }
         last.stdout = MicroAppRunRules.removingEndNewlines(last.stdout)
         return .success(last)
@@ -431,7 +477,7 @@ struct MicroAppPipeline: Sendable {
 
     /// The time this step may take: its own limit or what is left of the micro-app's.
     private func timeBudget(_ step: MicroAppStep) -> (seconds: TimeInterval, total: Bool) {
-        let left = max(0.05, deadline.timeIntervalSinceNow)
+        let left = max(0.05, deadline.timeIntervalSinceNow + waiting.elapsed - initialWait)
         if let own = step.timeLimit, own < left { return (own, false) }
         return (left, true)
     }
@@ -452,6 +498,17 @@ struct MicroAppPipeline: Sendable {
                 throw MicroAppStepError.failed("error", "`${\(name)}` is not set: add it to the environment of your login shell and reload the micro-apps folder")
             }
             return value
+        case .clipboard(let index):
+            guard let history = runner.clipboardHistory else {
+                throw MicroAppStepError.failed("error", "Clipboard history is unavailable. Turn it on in SwiftKey Settings → Clipboard History.")
+            }
+            guard index < 0, index >= -history.count else {
+                throw MicroAppStepError.failed("error", "Clipboard history has no item at index \(index).")
+            }
+            guard let text = history[-(index + 1)] else {
+                throw MicroAppStepError.failed("error", "Clipboard item \(index) contains non-text media (image or video).")
+            }
+            return text
         case .keychain(let service):
             do {
                 return try runner.keychain(service)
@@ -505,7 +562,8 @@ struct MicroAppPipeline: Sendable {
         var nested = MicroAppPipeline(runner: runner, app: inner, path: path, base: base,
                                       params: MicroAppRunRules.paramValues(library.params, values: arguments),
                                       context: context, contextEnvironment: contextEnvironment,
-                                      deadline: Date().addingTimeInterval(budget.seconds), limit: budget.seconds, progress: mapped)
+                                      deadline: Date().addingTimeInterval(budget.seconds), limit: budget.seconds, progress: mapped,
+                                      waiting: waiting)
         let result = await nested.run(stdin: stepInput)
         switch result {
         case .success(let out):
@@ -545,6 +603,18 @@ struct MicroAppPipeline: Sendable {
             }
             try await runProgram(step, executable: python, arguments: ["-I", "-c", code], code: code, input: stepInput, source: source,
                                  output: output, budget: budget)
+        case .choose(let prompt, let details):
+            let choices = try MicroAppInteraction.choices(from: String(decoding: stepInput, as: UTF8.self))
+            let request = MicroAppInteraction.choose(prompt: try render(prompt, input: stepInput), choices: choices,
+                                                     details: details)
+            output.write(Data(try await interact(request).utf8))
+        case .ask(let ask):
+            let request = MicroAppInteraction.ask(
+                prompt: try render(ask.prompt, input: stepInput),
+                defaultValue: try ask.defaultValue.map { try render($0, input: stepInput) } ?? "",
+                placeholder: try ask.placeholder.map { try render($0, input: stepInput) } ?? "",
+                multiline: ask.multiline, required: ask.required)
+            output.write(Data(try await interact(request).utf8))
         case .text(let template):
             output.write(Data(try render(template, input: stepInput).utf8))
         case .json(let jsonPath):
@@ -558,6 +628,30 @@ struct MicroAppPipeline: Sendable {
             let name = try appName.map { try render($0, input: stepInput) }
             try await withDeadline(budget) { try await openTarget(resolved, app: name) }
             output.write(stepInput)
+        case .preview(let style):
+            _ = try await interact(.preview(text: String(decoding: stepInput, as: UTF8.self), style: style))
+            output.write(stepInput)
+        case .lowkey(let alias, let action, let arguments, let json):
+            var args = [try render(alias, input: stepInput), action]
+            for (index, argument) in arguments.enumerated() {
+                let value = try render(argument, input: stepInput)
+                if (action == "upload" || action == "save-pdf"), index == 0 {
+                    guard !value.isEmpty, !value.contains(where: \.isNewline) else { throw MicroAppStepError.failed("error", "\(action) needs exactly one file path") }
+                    args.append((value as NSString).expandingTildeInPath)
+                } else {
+                    if action == "upload" { args.append("--field") }
+                    args.append(value)
+                }
+            }
+            if json { args.append("--json") }
+            if action == "wait" { args += ["--timeout", String(max(1, min(300, Int(budget.seconds.rounded(.up)))))] }
+            guard !args.contains(where: { $0.utf8.contains(0) }) else { throw MicroAppStepError.failed("error", "invalid lowkey argument") }
+            let helper = "/Applications/lowkey.app/Contents/Helpers/lowkeyctl"
+            guard FileManager.default.isExecutableFile(atPath: helper) else { throw MicroAppStepError.failed("not started", "Install lowkey with lowkeyctl in /Applications") }
+            let reads = action == "inspect" || action == "status"
+            try await runProgram(step, executable: helper, arguments: args, code: "", input: Data(), source: nil,
+                                 output: reads ? output : MicroAppByteChannel(limit: runner.outputLimit), budget: budget)
+            if !reads { output.write(stepInput) }
         case .notify(let message, let title):
             let text = try render(message, input: stepInput)
             let heading = try title.map { try render($0, input: stepInput) } ?? app.shownName
@@ -572,12 +666,14 @@ struct MicroAppPipeline: Sendable {
             }
             output.write(stepInput)
         case .url(let urlStep):
-            let request: MicroAppHTTPRequest
+            var built: MicroAppHTTPRequest
             do {
-                request = try MicroAppHTTPRequest.build(urlStep) { try resolve($0, input: stepInput) }
+                built = try MicroAppHTTPRequest.build(urlStep) { try resolve($0, input: stepInput) }
             } catch let error as MicroAppHTTPRequest.BuildError {
                 throw MicroAppStepError.failed("error", error.description)
             }
+            if budget.seconds > TimeInterval(MicroAppChecker.maxTimeLimit) { built.timeout = budget.seconds }
+            let request = built
             try await withDeadline(budget) { try await send(request, output: output) }
         case .call:
             // `runStep` runs a call before it gets here.
@@ -592,14 +688,50 @@ struct MicroAppPipeline: Sendable {
             }
             output.write(stepInput)
         case .ai(let aiStep):
-            let request: MicroAppHTTPRequest
+            var built: MicroAppHTTPRequest
             do {
-                request = try MicroAppHTTPRequest.build(aiStep) { try resolve($0, input: stepInput) }
+                built = try MicroAppHTTPRequest.build(aiStep) { try resolve($0, input: stepInput) }
             } catch let error as MicroAppHTTPRequest.BuildError {
                 throw MicroAppStepError.failed("error", error.description)
             }
+            if budget.seconds > TimeInterval(MicroAppChecker.maxTimeLimit) { built.timeout = budget.seconds }
+            let request = built
             try await withDeadline(budget) { try await ask(request, provider: aiStep.provider, output: output) }
+        case .chatta(let chattaStep):
+            let prompt = try render(chattaStep.prompt, input: stepInput)
+            let system = try chattaStep.system.map { try render($0, input: stepInput) }
+            let stepModel = try chattaStep.model.map { try render($0, input: stepInput) }?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let stepEffort = try chattaStep.effort.map { try render($0, input: stepInput) }?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let cwd = try chattaStep.cwd.map { try render($0, input: stepInput) }
+            let resolvedEnv = MicroAppRunRules.environment(base: base, path: path, params: [], values: [:])
+            let request = MicroAppChattaRequest(
+                prompt: prompt,
+                system: system,
+                agent: chattaStep.agent ?? runner.chattaDefaults.agent,
+                model: (stepModel?.isEmpty == false ? stepModel : nil) ?? runner.chattaDefaults.model,
+                effort: (stepEffort?.isEmpty == false ? stepEffort : nil) ?? runner.chattaDefaults.effort,
+                access: chattaStep.access,
+                cwd: cwd,
+                workingDirectory: runner.workingDirectory,
+                timeout: budget.seconds,
+                environment: resolvedEnv
+            )
+            try await withDeadline(budget) { try await runChatta(request, output: output) }
         }
+    }
+
+    private func interact(_ request: MicroAppInteraction) async throws -> String {
+        try Task.checkCancellation()
+        guard let handler = runner.interact else {
+            throw MicroAppStepError.failed("input unavailable", "ask and choose steps require SwiftKey's interactive panel")
+        }
+        let started = ProcessInfo.processInfo.systemUptime
+        defer { waiting.add(ProcessInfo.processInfo.systemUptime - started) }
+        let answer = try await handler(request)
+        try Task.checkCancellation()
+        return try request.validate(answer)
     }
 
     /// Sends a `keys` or `paste` step through the runner's keyboard.
@@ -726,6 +858,34 @@ struct MicroAppPipeline: Sendable {
             throw error
         } catch {
             throw Self.networkError(error, request: request)
+        }
+    }
+
+    /// Runs a headless `chatta:` step, streaming chunks to `output` as they arrive.
+    private func runChatta(_ request: MicroAppChattaRequest, output: MicroAppByteChannel) async throws {
+        final class StreamFlag: @unchecked Sendable {
+            private let lock = NSLock()
+            private var received = false
+            func mark() { lock.lock(); received = true; lock.unlock() }
+            var didStream: Bool { lock.lock(); defer { lock.unlock() }; return received }
+        }
+        let flag = StreamFlag()
+        do {
+            let reply = try await runner.chatta(request) { chunk in
+                if !chunk.isEmpty {
+                    flag.mark()
+                    output.write(Data(chunk.utf8))
+                }
+            }
+            if !flag.didStream && !reply.isEmpty {
+                output.write(Data(reply.utf8))
+            }
+        } catch is CancellationError {
+            throw MicroAppStepError(reason: .cancelled)
+        } catch let error as MicroAppStepError {
+            throw error
+        } catch {
+            throw MicroAppStepError.failed("error", error.localizedDescription)
         }
     }
 

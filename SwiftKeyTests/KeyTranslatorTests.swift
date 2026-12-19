@@ -61,6 +61,19 @@ final class KeyboardManagerBackTests: XCTestCase {
         return manager
     }
 
+    func testUnassignedKeyUsesTheCurrentPreference() async {
+        let manager = manager()
+        let first = await manager.handleKey(key: "z")
+        XCTAssertEqual(first, .error(key: "z"))
+        manager.configManager.launcherConfig.unknownKey = .close
+        _ = await manager.handleKey(key: "g")
+        let rejected = await manager.handleKey(key: "z")
+        XCTAssertEqual(rejected, .escape)
+        manager.configManager.launcherConfig.unknownKey = .shake
+        let retry = await manager.handleKey(key: "z")
+        XCTAssertEqual(retry, .error(key: "z"))
+    }
+
     func testDeleteGoesBackOneLevelThenCloses() async {
         let manager = manager()
         var result = await manager.handleKey(key: "g")

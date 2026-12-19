@@ -1,3 +1,5 @@
+import SwiftKeyCore
+import SwiftKeyLauncher
 import AppKit
 import os
 import SwiftUI
@@ -98,13 +100,16 @@ struct MenuItem: Identifiable, Codable, Equatable {
     /// Computed property that creates a closure to perform the specified action.
     var actionClosure: (() -> Void)? {
         guard let action = action else { return nil }
+        if let tool = LauncherAction(action) {
+            return { Task { @MainActor in tool.run() } }
+        }
         if action.hasPrefix("launch://") {
             let target = LaunchTarget(String(action.dropFirst("launch://".count)))
             return {
                 AppLogger.app.debug("Launching application: \(String(describing: target))")
 
                 Task { @MainActor in
-                    target.open()
+                    if target.open() { Launcher.current?.playLaunchSound() }
                 }
             }
         }
@@ -117,8 +122,13 @@ struct MenuItem: Identifiable, Codable, Equatable {
                 // Use Task to handle async work and Main actor for UI
                 Task { @MainActor in
                     if let url = URL(string: urlString) {
-                        NSWorkspace.shared.open(url, configuration: urlOpenConfiguration)
-                        AppLogger.app.debug("Successfully opened URL: \(url)")
+                        if url.scheme?.lowercased() == "lowkey", let launcher = Launcher.current {
+                            await launcher.openLowkeySite(url, name: title)
+                            return
+                        }
+                        NSWorkspace.shared.open(url, configuration: urlOpenConfiguration, completionHandler: nil)
+                        Launcher.current?.playLaunchSound()
+                        AppLogger.app.debug("Submitted URL: \(url)")
                     } else {
                         AppLogger.app.error("Invalid URL: \(urlString)")
                     }
@@ -207,6 +217,7 @@ extension MenuItem {
     private static var nsImageCache = [String: NSImage]()
 
     var iconImage: Image {
+        if icon?.isEmpty != false, submenu != nil { return Image(systemName: "folder") }
         let cacheKey = generateIconCacheKey()
 
         if let cachedImage = Self.imageCache[cacheKey] {
@@ -247,6 +258,23 @@ extension MenuItem {
                         }
                     }
                 }
+            } else if let tool = LauncherAction(action) {
+                let symbol: String = switch tool {
+                case .panel(.clipbawd): "list.clipboard"
+                case .panel(.chatta): "bubble.left.and.bubble.right"
+                case .panel(.schedule): "calendar"
+                case .panel(.emojja): "face.smiling"
+                case .panel(.windows): "macwindow.on.rectangle"
+                case .panel(.launcha): "magnifyingglass"
+                case .window: "macwindow"
+                case .layout: "rectangle.split.2x1"
+                case .legacyMenuImport: "list.bullet.indent"
+                }
+                resultImage = Image(systemName: symbol)
+            } else if action.hasPrefix("shell://") || action.hasPrefix("dynamic://") {
+                resultImage = Image(systemName: "terminal")
+            } else if action.hasPrefix("micro://") {
+                resultImage = Image(systemName: "shippingbox")
             } else if action.hasPrefix("shortcut://") {
                 let shortcutsCacheKey = "shortcuts"
                 if let appURL = NSWorkspace.shared.urlForApplication(

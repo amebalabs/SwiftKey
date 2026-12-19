@@ -1,3 +1,4 @@
+import BobukCore
 import Darwin
 import Foundation
 import SwiftKeyCore
@@ -8,9 +9,13 @@ package enum MicroAppCLI {
     package static let usage = """
     Usage:
       swiftkey-micro check [--libs DIR] FILE.yaml [FILE.yaml ...]
+      swiftkey-micro check-config [menu.yaml | launcher.json]
       swiftkey-micro run FILE.yaml [--param NAME=VALUE ...] [--context SOURCE.FIELD=VALUE ...] [--input TEXT] [--timeout SECONDS]
                      [--libs DIR] [--verbose] [--allow-effects]
 
+    check-config validates a YAML menu or launcher preferences without making changes.
+    It defaults to $SWIFTKEY_CONFIG.launcher.json or ~/Library/Application Support/SwiftKey/launcher.json.
+    Use an explicit menu.yaml to check keys, shortcuts, actions and micro-app references.
     Libraries (call, inherit) come from libs/ next to FILE.yaml, or from --libs DIR.
     A file inside a folder named libs is checked as a library.
 
@@ -20,10 +25,11 @@ package enum MicroAppCLI {
     Context: run never reads the active app, Finder, the browser or the selection. --context gives
     a value, such as --context app.name=Safari; every other value of the file's context is empty.
     keys and paste steps never send anything: each prints a note on stderr and passes its input on.
-    --allow-effects permits open and notify steps (disabled by default).
+    ask, choose and preview require SwiftKey's interactive panel; run rejects them before running any steps.
+    --allow-effects permits open, notify and lowkey steps (disabled by default).
     Shell/Python and HTTP/AI steps run with your full rights and may change files or cost money.
     Environment variables come from this terminal, not a second login shell.
-    No config, approvals or remembered values are read or written.
+    The tool reads timeout and Chatta defaults. It never changes config, approvals or remembered values.
 
     Exit codes: 0 success, 1 script/check failure, 2 usage/input error, 124 timeout, 130 cancelled.
     """
@@ -44,7 +50,7 @@ package enum MicroAppCLI {
         init(_ text: String) { description = text }
     }
 
-    static func parse(_ args: [String]) throws -> Options {
+    static func parse(_ args: [String], maxTimeLimit: Int = MicroAppChecker.maxTimeLimit) throws -> Options {
         guard let file = args.first, !file.hasPrefix("-") else { throw UsageError("run needs a YAML file") }
         var options = Options(file: file)
         var i = 1
@@ -85,8 +91,8 @@ package enum MicroAppCLI {
                     guard options.input == nil else { throw UsageError("--input was given twice") }
                     options.input = value
                 default:
-                    guard let n = Int(value), (1...MicroAppChecker.maxTimeLimit).contains(n) else {
-                        throw UsageError("--timeout must be from 1 to \(MicroAppChecker.maxTimeLimit) seconds")
+                    guard let n = Int(value), (1...maxTimeLimit).contains(n) else {
+                        throw UsageError("--timeout must be from 1 to \(maxTimeLimit) seconds")
                     }
                     options.timeout = TimeInterval(n)
                 }
@@ -96,7 +102,7 @@ package enum MicroAppCLI {
         return options
     }
 
-    static func load(_ file: String, libs: String? = nil) throws -> MicroApp {
+    static func load(_ file: String, libs: String? = nil, maxTimeLimit: Int = MicroAppChecker.maxTimeLimit) throws -> MicroApp {
         guard file.hasSuffix(".yaml") else { throw UsageError("a script file must end in .yaml") }
         let handle: FileHandle
         do { handle = try FileHandle(forReadingFrom: URL(fileURLWithPath: file)) }
@@ -106,7 +112,8 @@ package enum MicroAppCLI {
         guard data.count <= MicroAppChecker.maxFileSize else { throw UsageError(MicroAppChecker.tooLargeMessage) }
         guard let text = String(data: data, encoding: .utf8) else { throw UsageError(MicroAppChecker.notUTF8Message) }
         let folder = libs.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? MicroAppCheckCommand.libraryFolder(for: file)
-        return try MicroAppChecker.check(text, fileName: file, libraries: MicroAppLibraries.read(folder: folder)).get()
+        return try MicroAppChecker.check(text, fileName: file, libraries: MicroAppLibraries.read(folder: folder),
+                                         maxTimeLimit: maxTimeLimit).get()
     }
 
     static func validate(_ options: Options, app: MicroApp) throws {
@@ -126,8 +133,19 @@ package enum MicroAppCLI {
         for field in options.context.values.keys.sorted(by: { $0.description < $1.description }) where !sources.contains(field.source) {
             throw UsageError("the file does not read `\(field.source.rawValue)`: add it to `context:` or leave out --context \(field)")
         }
-        if !options.allowEffects, let step = app.allSteps.first(where: { $0.kind == .open || $0.kind == .notify }) {
-            throw UsageError("`\(step.kind.rawValue)` requires --allow-effects; no steps were run")
+        if app.allSteps.contains(where: { [.ask, .choose, .preview].contains($0.kind) }) {
+            throw UsageError("ask, choose and preview steps require SwiftKey's interactive panel; no steps were run")
+        }
+        if !options.allowEffects {
+            if let step = app.allSteps.first(where: { [.open, .notify, .lowkey].contains($0.kind) }) {
+                throw UsageError("`\(step.kind.rawValue)` requires --allow-effects; no steps were run")
+            }
+            if app.allSteps.contains(where: {
+                if case .chatta(let c) = $0.action, c.access == .write { return true }
+                return false
+            }) {
+                throw UsageError("`chatta` with `access: write` requires --allow-effects; no steps were run")
+            }
         }
     }
 
@@ -136,7 +154,10 @@ package enum MicroAppCLI {
             out(usage + "\n")
             return 0
         }
-        if args.first == MicroAppCheckCommand.option {
+        if args.first == "check-config" {
+            return checkConfig(Array(args.dropFirst()))
+        }
+        if args.first == "check" || args.first == "--check" {
             var files = Array(args.dropFirst())
             var libs: String?
             if let at = files.firstIndex(of: "--libs") {
@@ -144,6 +165,7 @@ package enum MicroAppCLI {
                 libs = files[at + 1]
                 files.removeSubrange(at...(at + 1))
             }
+            let maxTimeLimit = configuredMaxTimeLimit()
             let report = MicroAppCheckCommand.run(files, read: { path in
                 let handle = try FileHandle(forReadingFrom: URL(fileURLWithPath: path))
                 defer { try? handle.close() }
@@ -151,16 +173,17 @@ package enum MicroAppCLI {
             }, libraries: { path in
                 MicroAppLibraries.read(folder: libs.map { URL(fileURLWithPath: $0, isDirectory: true) }
                     ?? MicroAppCheckCommand.libraryFolder(for: path))
-            })
-            // The checker of the micro-apps folder, including duplicate-id validation.
+            }, maxTimeLimit: maxTimeLimit)
+            // Uses the same checker as swiftkey-micro check, including duplicate-id validation.
             report.output.forEach { out($0 + "\n") }
-            report.errors.forEach { err($0 + "\n") }
+            report.errors.forEach { err($0.replacingOccurrences(of: "swiftkey-micro check", with: "swiftkey-micro check") + "\n") }
             return report.exitCode
         }
         do {
             guard args.first == "run" else { throw UsageError("expected `run` or `check`; use --help") }
-            let options = try parse(Array(args.dropFirst()))
-            let app = try load(options.file, libs: options.libs)
+            let maxTimeLimit = configuredMaxTimeLimit()
+            let options = try parse(Array(args.dropFirst()), maxTimeLimit: maxTimeLimit)
+            let app = try load(options.file, libs: options.libs, maxTimeLimit: maxTimeLimit)
             try validate(options, app: app)
             let input: String
             if let text = options.input { input = text }
@@ -175,6 +198,7 @@ package enum MicroAppCLI {
             runner.environment = environment
             runner.path = { path }
             runner.timeLimit = options.timeout
+            runner.chattaDefaults = configuredChattaDefaults()
             // CLI runs in the current folder, like other console programs.
             runner.workingDirectory = FileManager.default.currentDirectoryPath
             // Keys and text would go to this terminal: the console tool only says what SwiftKey would send.
@@ -208,6 +232,105 @@ package enum MicroAppCLI {
             err("swiftkey-micro: \(error)\n")
             return 2
         }
+    }
+
+    /// The default config file: `$SWIFTKEY_CONFIG`, else `~/Library/Application Support/SwiftKey/launcher.json`.
+    static func defaultConfigPath(environment: [String: String] = ProcessInfo.processInfo.environment) -> String {
+        if let override = environment["SWIFTKEY_CONFIG"], !override.isEmpty { return override + ".launcher.json" }
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/SwiftKey/launcher.json").path
+    }
+
+    /// Reads `microApps.maxTimeout` from the default config file, falling back to `MicroAppChecker.maxTimeLimit`.
+    static func configuredMaxTimeLimit(environment: [String: String] = ProcessInfo.processInfo.environment) -> Int {
+        let path = defaultConfigPath(environment: environment)
+        guard let data = FileManager.default.contents(atPath: path),
+              let config = try? LauncherConfigCodec.decode(data) else { return MicroAppChecker.maxTimeLimit }
+        return config.microApps.maxTimeout
+    }
+
+    /// Reads `chatta` defaults from the default config file, falling back to `ChattaSettings()`.
+    static func configuredChattaDefaults(environment: [String: String] = ProcessInfo.processInfo.environment) -> ChattaSettings {
+        let path = defaultConfigPath(environment: environment)
+        guard let data = FileManager.default.contents(atPath: path),
+              let config = try? LauncherConfigCodec.decode(data) else { return ChattaSettings() }
+        return config.chatta
+    }
+
+    /// The micro-apps folder of a config file, as SwiftKey finds it.
+    static func microFolder(configPath: String, environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
+        let url = URL(fileURLWithPath: configPath)
+        if let override = environment["SWIFTKEY_CONFIG"], !override.isEmpty, override + ".launcher.json" == configPath {
+            return URL(fileURLWithPath: override + ".micro", isDirectory: true)
+        }
+        if configPath == defaultConfigPath(environment: [:]) {
+            let path = UserDefaults(suiteName: "com.ameba.SwiftKey")?.string(forKey: "ConfigFilePath") ?? ""
+            let menu = path.isEmpty ? URL.documentsDirectory.appendingPathComponent("menu.yaml") : URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+            return menu.resolvingSymlinksInPath().deletingLastPathComponent().appendingPathComponent("micro", isDirectory: true)
+        }
+        return url.deletingLastPathComponent().appendingPathComponent("micro", isDirectory: true)
+    }
+
+    static func checkConfig(_ args: [String]) -> Int32 {
+        guard args.count <= 1, !(args.first?.hasPrefix("-") ?? false) else {
+            err("usage: swiftkey-micro check-config [menu.yaml | launcher.json]\n")
+            return 2
+        }
+        let path = args.first ?? defaultConfigPath()
+        guard let data = FileManager.default.contents(atPath: path) else {
+            err("swiftkey-micro check-config: cannot read \(path)\n")
+            return 2
+        }
+        if ["yaml", "yml"].contains(URL(fileURLWithPath: path).pathExtension.lowercased()) {
+            return checkMenu(data, path: path)
+        }
+        let config: LauncherConfig
+        do {
+            config = try LauncherConfigCodec.decode(data)
+        } catch LauncherConfigError.invalidFormat(let reason) {
+            out("\(path): \(reason)\n")
+            return 1
+        } catch LauncherConfigError.unsupportedVersion(let version) {
+            out("\(path): version \(version) is newer than this SwiftKey understands\n")
+            return 1
+        } catch {
+            out("\(path): \(error)\n")
+            return 1
+        }
+        var problems = LauncherConfigValidator.validate(config).filter { $0.kind != .missingLeader }.map { issue in
+            issue.sequence.isEmpty ? issue.message : "\(issue.sequence.joined(separator: " ")): \(issue.message)"
+        }
+        // Micro-app bindings must name a micro-app that loads.
+        let folder = microFolder(configPath: path)
+        let catalog = catalog(in: folder, limit: config.microApps.maxTimeout)
+        func walk(_ items: [PanelItem], _ prefix: [String]) {
+            for item in items {
+                let sequence = prefix + [item.key]
+                switch item.action {
+                case .group(let children): walk(children, sequence)
+                case .micro(let id):
+                    if let problem = catalog.resolve(id).problem(id: id, folder: folder.path) {
+                        problems.append("\(sequence.joined(separator: " ")): \(problem)")
+                    }
+                default: break
+                }
+            }
+        }
+        walk(config.items, [])
+        for shortcut in config.microHotkeys where shortcut.hasTarget {
+            if let problem = catalog.resolve(shortcut.micro).problem(id: shortcut.micro, folder: folder.path) {
+                problems.append("\(shortcut.hotkey.display): \(problem)")
+            }
+        }
+        for (micro, icon) in config.microIcons.sorted(by: { $0.key < $1.key }) {
+            if MicroIcon(icon) == nil { problems.append("microIcons: the icon of `\(micro)` must be \(MicroIcon.rule)") }
+            if let problem = catalog.resolve(micro).problem(id: micro, folder: folder.path) { problems.append("microIcons: \(problem)") }
+        }
+        if problems.isEmpty {
+            out("\(path): ok\n")
+            return 0
+        }
+        problems.forEach { out("\(path): \($0)\n") }
+        return 1
     }
 
     static func report(_ result: MicroAppRunResult) -> Int32 {

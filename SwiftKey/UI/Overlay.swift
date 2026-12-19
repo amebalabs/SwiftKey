@@ -2,6 +2,19 @@ import AppKit
 import SwiftUI
 
 class OverlayWindow: NonActivatingPanel {
+    var handleScheduleKey: ((NSEvent) -> Bool)?
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, handleScheduleKey?(event) == true { return }
+        super.sendEvent(event)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.type == .keyDown, event.modifierFlags.contains(.command),
+           handleScheduleKey?(event) == true { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+
     static func makeWindow(view: some View) -> OverlayWindow {
         let overlayWindow = OverlayWindow(
             contentRect: NSRect(x: 0, y: 0, width: 300, height: 200),

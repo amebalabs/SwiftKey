@@ -1,6 +1,7 @@
 // Record any non-modifier key, alone or with modifiers.
 import AppKit
 import SwiftKeyCore
+import SwiftKeyLauncher
 import SwiftUI
 
 /// One recording of a hotkey: listens to keys in SwiftKey's windows until a valid key comes,
@@ -87,6 +88,8 @@ struct HotkeyRecorderField: View {
     @Binding var hotkey: String
     let gate: HotkeyRecordingGate
     var placeholder = "Click to record"
+    /// The field's width, so a longer placeholder still fits.
+    var width: CGFloat = 144
     /// A problem to show under the field, such as a failed registration.
     var problem: String?
     /// A warning for a recorded key that may not be used here.
@@ -116,22 +119,14 @@ struct HotkeyRecorderField: View {
                         }
                         Spacer(minLength: 0)
                     }
-                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                    .padding(.horizontal, 10)
-                    .frame(minWidth: 160)
-                    .frame(height: 26)
-                    .contentShape(Rectangle())
-                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(isRecording ? Color.accentColor : Color.primary.opacity(0.15),
-                                      style: StrokeStyle(lineWidth: isRecording ? 1.5 : 1, dash: isRecording ? [4, 3] : [])))
+                    .frame(width: width)
+                    .shortcutFieldChrome(recording: isRecording)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(Hotkey(string: hotkey).map { "Hotkey \($0.display). Click to change." } ?? "Record a hotkey")
 
                 if !hotkey.isEmpty, !isRecording {
                     Button("Clear") { hotkey = "" }
-                        .controlSize(.small)
                         .accessibilityLabel("Clear the hotkey")
                 }
             }

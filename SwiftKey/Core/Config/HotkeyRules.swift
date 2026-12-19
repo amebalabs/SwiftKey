@@ -16,13 +16,15 @@ enum HotkeyRules {
 
     /// Items whose hotkey is the main SwiftKey hotkey or is used by another item, by item id.
     /// Every item of a duplicate pair is reported.
-    static func conflicts(in items: [MenuItem], mainHotkey: Hotkey?) -> [UUID: String] {
+    static func conflicts(in items: [MenuItem], mainHotkey: Hotkey?, assignments: HotkeyAssignments = HotkeyAssignments(LauncherConfig())) -> [UUID: String] {
         var owners: [Hotkey: [MenuItem]] = [:]
         collect(items, into: &owners)
         var result: [UUID: String] = [:]
         for (hotkey, items) in owners {
             if hotkey == mainHotkey {
                 for item in items { result[item.id] = "Hotkey \(hotkey.display) is the SwiftKey hotkey." }
+            } else if let conflict = assignments.conflict(for: hotkey) {
+                for item in items { result[item.id] = conflict }
             } else if items.count > 1 {
                 for item in items {
                     let others = items.filter { $0.id != item.id }.map { "'\($0.title)'" }.joined(separator: ", ")

@@ -4,9 +4,11 @@ import Combine
 import os
 import SwiftKeyCore
 import SwiftKeyRuntime
+import SwiftKeyLauncher
 import SwiftUI
 
-class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, ObservableObject {
+    @Published private(set) var showsLauncherIcon = true
     // Static container for initializing new AppDelegate instances
     static var initialContainer: DependencyContainer?
 
@@ -55,17 +57,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var statusItem: NSStatusItem?
     var facelessMenuController: FacelessMenuController?
     var defaultsObserver: AnyCancellable?
-    var hotkeySubscription: AnyCancellable?
-    /// Shows the panel after the "Show menu after" delay.
+    private(set) var launcher: Launcher?
+    private var menuSubscription: AnyCancellable?
+    private var openSubscription: AnyCancellable?
+    /// Shows the panel after the configured delay.
     private let overlayReveal = DelayedReveal()
-    /// The search panel for menu items, apps and files.
-    private(set) var launcha: LaunchaController?
-    var launchaMenuSubscription: AnyCancellable?
-    var launchaOpenSubscription: AnyCancellable?
-    /// The micro-apps folder of the current config, loaded and watched.
-    private(set) var microAppStore: MicroAppStore?
-    /// The config file `microAppStore` belongs to.
-    private var microAppConfig: URL?
     /// Tells a second press of the main key apart from a first one.
     private var doubleTap = LeaderDoubleTap()
     // Gallery window management
@@ -84,19 +80,18 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         WorkingApp.shared.start()
         logger.notice("SwiftKey application starting")
 
-        let contentView = OverlayView(state: menuState)
+        setupLauncher()
+        let contentView = OverlayView(state: menuState, schedule: launcher?.menuSchedule)
             .environmentObject(settings)
             .environmentObject(keyboardManager)
         overlayWindow = OverlayWindow.makeWindow(view: contentView)
         overlayWindow?.delegate = self
+        overlayWindow?.handleScheduleKey = { [weak self] in self?.handleScheduleKey($0) ?? false }
 
         setupFacelessMenuController()
 
         _ = SparkleUpdater.shared
 
-        setupLauncha()
-        setupMicroApps()
-        setupHotkeys()
 
         if settings.needsOnboarding {
             Task {
@@ -155,157 +150,127 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    /// Registers the main hotkey and the item hotkeys, and keeps them in step with settings and the menu.
+    @MainActor private var menuURL: URL {
+        AppPaths.current.configOverride ?? settings.configFileResolvedURL ?? configManager.resolveConfigFileURL()
+            ?? URL.documentsDirectory.appendingPathComponent("menu.yaml")
+    }
+
     @MainActor
-    private func setupHotkeys() {
+    private func setupLauncher() {
         LegacyHotkeyMigration.migrate(AppPaths.defaults)
+        let launcher = Launcher(menuURL: menuURL, override: AppPaths.current.configOverride)
+        self.launcher = launcher
+        let gate = container.approvalGate
+        gate.microApps = launcher
         let hotkeys = container.hotkeyCenter
-        hotkeys.onMainPress = { [weak self] in
-            self?.mainKeyPressed()
-        }
-        hotkeys.onMainRelease = { [weak self] in
-            guard let self else { return }
-            doubleTap.release()
-            guard settings.triggerKeyHoldMode else { return }
-            Task { await self.hideWindow() }
-        }
-        hotkeys.onLaunchaPress = { [weak self] in
-            self?.launcha?.toggle()
-        }
-        keyboardManager.onKeyInput = { [weak self] in
-            // A key typed in the menu ends a double tap.
-            self?.doubleTap.sequenceInput()
-        }
-        hotkeys.onItemPress = { [weak self] id in
-            guard let self, let item = menuState.rootMenu.findItem(with: id) else { return }
-            keyboardManager.runItemHotkey(item)
-        }
-        hotkeys.setMain(settings.mainHotkeyValue)
-        hotkeys.setLauncha(settings.launchaHotkeyValue)
+        hotkeys.onRecording = { [weak launcher] in launcher?.setRecording($0) }
         doubleTap = LeaderDoubleTap(settings.launchaSettings)
-        hotkeySubscription = menuState.$rootMenu
-            .receive(on: RunLoop.main)
-            .sink { menu in
-                MainActor.assumeIsolated {
-                    hotkeys.setItems(HotkeyCenter.itemHotkeys(in: menu))
+        launcher.useAccessibilityGuide { [weak self] in self?.container.accessibilityWindow.show() }
+        let onGranted = container.accessibilityWindow.onGranted
+        container.accessibilityWindow.onGranted = { [weak launcher] in
+            onGranted?()
+            launcher?.refreshAccessibility()
+        }
+        launcher.start(
+            preferences: { [weak self] config in
+                guard let self else { return }
+                let search = settings.launchaSettings
+                config.leader = settings.mainHotkeyValue
+                config.showDelay = settings.showMenuDelay
+                config.launcha.hotkey = search.hotkey
+                config.launcha.calculator = search.calculator
+                config.launcha.doubleTap = search.doubleTap
+                config.launcha.doubleTapWindow = search.doubleTapWindow
+            },
+            menuIcon: { [weak self] id in
+                guard let uuid = UUID(uuidString: id) else { return nil }
+                return self?.menuState.rootMenu.findItem(with: uuid)?.iconImage
+            },
+            runMenu: { [weak self] path in Task { await self?.runFromLauncha(path) } },
+            catalog: { [weak self] in self?.container.microAppDirectory.update($0, folder: $1) },
+            approvals: { [store = gate.store] in store.load(); return store.approvals.micro },
+            approve: { [store = gate.store] in try store.approveMicro(id: $0, hash: $1) },
+            workingApp: { WorkingApp.shared.current },
+            prompt: { [weak self] in self.map { AgentPromptSource.text(configURL: $0.menuURL) } ?? "" },
+            leader: { [weak self] source, pressed in
+                guard let self else { return }
+                if pressed { mainKeyPressed(source) }
+                else {
+                    doubleTap.release(source)
+                    if settings.triggerKeyHoldMode && !doubleTap.isHeld { Task { await self.hideWindow() } }
                 }
+            },
+            item: { [weak self] id in
+                guard let self, let item = menuState.rootMenu.findItem(with: id) else { return }
+                keyboardManager.runItemHotkey(item)
+            },
+            extended: { [weak self] code in
+                guard let self, isOverlayVisible, let key = KeyCodes.extendedNames[code] else { return }
+                Task {
+                    switch await self.keyboardManager.handleKey(key: key) {
+                    case .escape, .actionExecuted(sticky: false): await self.hideWindow()
+                    default: break
+                    }
+                }
+            },
+            status: { [weak hotkeys] in hotkeys?.update($0, status: $1) },
+            changed: { [weak self] config in
+                guard let self else { return }
+                if showsLauncherIcon != config.showMenuBarIcon {
+                    showsLauncherIcon = config.showMenuBarIcon
+                    facelessMenuController?.updateStatusItem()
+                }
+                configManager.launcherConfig = config
+            },
+            repair: { [weak self] in
+                self?.doubleTap.forgetKeys()
+                if self?.isOverlayVisible == true { Task { await self?.hideWindow() } }
+            })
+        keyboardManager.onKeyInput = { [weak self] in self?.doubleTap.sequenceInput() }
+        keyboardManager.onLaunch = { [weak launcher] id in Task { await launcher?.record(id) } }
+        menuSubscription = menuState.$rootMenu.receive(on: RunLoop.main).sink { [weak self] menu in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                hotkeys.clearItemProblems()
+                self.launcher?.setMenu(MenuItemTree.build(menu).items, keys: HotkeyCenter.orderedKeys(menu),
+                                       url: self.menuURL)
             }
+        }
+        openSubscription = NotificationCenter.default.publisher(for: .openLauncha)
+            .receive(on: RunLoop.main).sink { [weak launcher] _ in
+                MainActor.assumeIsolated { launcher?.openSearch() }
+            }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { launcher?.settings() }
+        return true
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let launcher else { return .terminateNow }
+        launcher.shutdown { sender.reply(toApplicationShouldTerminate: true) }
+        return .terminateLater
     }
 
     /// The main key went down. The first press opens the menu at once; a second press soon after,
     /// with the menu still at its top level and nothing typed, closes it and opens launcha.
     @MainActor
-    private func mainKeyPressed() {
+    private func mainKeyPressed(_ source: LauncherHotkey) {
         let menuOpen = isOverlayVisible
         let press = doubleTap.press(at: ProcessInfo.processInfo.systemUptime, menuOpen: menuOpen,
-                                    menuOpenAtRoot: menuOpen && menuState.keyPath.isEmpty)
+                                    menuOpenAtRoot: menuOpen && menuState.keyPath.isEmpty, source: source)
         switch press {
         case .ignored:
             return
         case .double:
             Task {
                 await hideWindow()
-                launcha?.open()
+                launcher?.openSearch()
             }
         case .single:
             Task { await toggleSession() }
         }
-    }
-
-    /// Creates launcha and keeps its menu items in step with the config.
-    @MainActor
-    private func setupLauncha() {
-        let model = container.launchaModel
-        model.calculator = settings.launchaCalculator
-        let controller = LaunchaController(model: model)
-        controller.chrome.menuIcon = { [weak self] id in
-            guard let self, let uuid = UUID(uuidString: id), let item = menuState.rootMenu.findItem(with: uuid) else {
-                return nil
-            }
-            return item.iconImage
-        }
-        controller.onRunMenu = { [weak self] path in
-            Task { await self?.runFromLauncha(path) }
-        }
-        controller.onError = { message in
-            notifyUser(title: "launcha", message: message)
-        }
-        // Menu items count where they run, from a key press or from launcha.
-        keyboardManager.onLaunch = { [weak model] id in
-            Task { await model?.record(.opened, id: id) }
-        }
-        launcha = controller
-        launchaMenuSubscription = menuState.$rootMenu
-            .receive(on: RunLoop.main)
-            .sink { [weak self] menu in
-                MainActor.assumeIsolated { self?.updateLauncha(menu: menu) }
-            }
-        launchaOpenSubscription = NotificationCenter.default.publisher(for: .openLauncha)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                MainActor.assumeIsolated { self?.launcha?.open() }
-            }
-        model.prewarm()
-    }
-
-    @MainActor
-    private func updateLauncha(menu: [MenuItem]) {
-        let config = AppPaths.current.configOverride ?? settings.configFileResolvedURL
-        launcha?.model.setMenu(LaunchaMenuCandidate.from(MenuItemTree.build(menu).items), configFile: config)
-        // The config may have moved, and binding labels name micro-apps in launcha.
-        loadMicroAppsIfNeeded()
-        if let catalog = microAppStore?.catalog { applyMicroApps(catalog) }
-    }
-
-    // MARK: - Micro-apps
-
-    /// Connects the micro-app flow to launcha and notifications, then loads the micro-apps folder.
-    @MainActor
-    private func setupMicroApps() {
-        let flow = container.microAppFlow
-        flow.onToast = { message in
-            notifyUser(title: "SwiftKey", message: message)
-        }
-        flow.onAccessibilityNeeded = { [weak self] in
-            self?.container.accessibilityWindow.show()
-        }
-        flow.folderDisplay = { [weak self] in
-            self?.microAppStore?.displayPath ?? "the micro-apps folder"
-        }
-        launcha?.onStartMicro = { [weak flow] start in
-            guard let flow else { return .notRun }
-            switch start {
-            case .id(let id): return await flow.run(id: id)
-            case .file(let file): return await flow.run(file: file)
-            }
-        }
-        loadMicroAppsIfNeeded()
-    }
-
-    /// Loads and watches the micro-apps folder of the current config; again when the config moved.
-    @MainActor
-    private func loadMicroAppsIfNeeded() {
-        guard let config = AppPaths.current.configOverride ?? settings.configFileResolvedURL,
-              config != microAppConfig else { return }
-        microAppStore?.stopWatching()
-        let store = MicroAppStore(configURL: config)
-        // A change in the folder also reads the login shell's PATH and variables again.
-        store.onLoad = { UserPATH.refresh() }
-        microAppStore = store
-        microAppConfig = config
-        applyMicroApps(store.load())
-        store.watch { [weak self] _, current in
-            self?.applyMicroApps(current)
-        }
-        logger.info("Micro-apps loaded from \(store.displayPath, privacy: .public)")
-    }
-
-    @MainActor
-    private func applyMicroApps(_ catalog: MicroAppCatalog) {
-        container.microAppFlow.setCatalog(catalog)
-        container.microAppDirectory.update(catalog, folder: microAppStore?.folderURL)
-        let bindings = MenuItemTree.build(menuState.rootMenu).items
-        launcha?.model.setMicroApps(catalog.launchaCandidates(bindings: bindings), folder: microAppStore?.folderURL)
     }
 
     /// Runs a menu item chosen in launcha. A group, a dynamic menu or a sticky action shows the menu.
@@ -314,7 +279,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let result = await keyboardManager.runFromLauncha(path: path)
         switch result {
         case .submenuPushed:
-            await launcha?.model.record(.opened, id: LaunchaCandidate.menu(path: path, name: "").id)
+            await launcher?.record(LaunchaCandidate.menu(path: path, name: "").id)
             presentOverlay()
         case .actionExecuted(sticky: true):
             presentOverlay()
@@ -325,12 +290,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @MainActor
     func applySettings() async {
-        container.hotkeyCenter.setMain(settings.mainHotkeyValue)
-        container.hotkeyCenter.setLauncha(settings.launchaHotkeyValue)
+        launcher?.updatePreferences()
         let launchaSettings = settings.launchaSettings
         doubleTap.isEnabled = launchaSettings.doubleTap
         doubleTap.window = launchaSettings.doubleTapWindow
-        launcha?.model.calculator = launchaSettings.calculator
 
         if isOverlayVisible {
             logger.debug("Hiding overlay due to settings change")
@@ -381,6 +344,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         case .hud:
             setupNotchContextIfNeeded()
+            if notchContext != nil { launcher?.menuVisibilityChanged(true) }
             notchContext?.open(revealAfter: settings.showMenuDelay)
 
         case .panel:
@@ -395,6 +359,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             
         case .cornerToast:
             setupCornerToastIfNeeded()
+            if cornerToastController?.window != nil { launcher?.menuVisibilityChanged(true) }
             cornerToastController?.show(revealAfter: settings.showMenuDelay)
         }
     }
@@ -464,6 +429,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let toastShown = cornerToastController?.window?.isVisible == true || style == .cornerToast
         let facelessShown = facelessMenuController?.sessionActive == true || style == .faceless
 
+        launcher?.menuVisibilityChanged(false)
+        launcher?.menuSchedule.hide()
+        menuState.clearEventSelection()
         overlayWindow?.orderOut(nil)
         if panelShown {
             lastHideTime = Date()
@@ -551,14 +519,40 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         showOverlayWindow(revealAfter: delay)
     }
 
+    @MainActor
+    private func handleScheduleKey(_ event: NSEvent) -> Bool {
+        guard let schedule = launcher?.menuSchedule, menuState.menuStack.isEmpty,
+              !schedule.eventIDs.isEmpty else { return false }
+        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if [125, 126].contains(event.keyCode), flags.isEmpty || flags == .command {
+            keyboardManager.onKeyInput?()
+            menuState.moveSelection(by: event.keyCode == 125 ? 1 : -1, events: schedule.eventIDs,
+                                    above: schedule.isAboveMenu, jump: flags == .command)
+            return true
+        }
+        guard let id = menuState.selectedEventID, schedule.eventIDs.contains(id),
+              let action = schedule.action(for: event) else {
+            menuState.clearEventSelection()
+            return false
+        }
+        if !event.isARepeat {
+            if schedule.perform(action, id: id) { Task { await self.hideWindow() } }
+            else { menuState.hint = "Event unavailable. Check My Schedule." }
+        }
+        return true
+    }
+
     /// Shows the overlay window positioned appropriately on screen
+
     @MainActor
     private func showOverlayWindow(revealAfter delay: TimeInterval = 0) {
         guard let window = overlayWindow, let screen = chosenScreen() else { return }
+        launcher?.menuVisibilityChanged(true)
+        launcher?.menuSchedule.show()
         let frame = window.frame
         let screenFrame = screen.visibleFrame
 
-        let verticalAdjustment: CGFloat = 150
+        let verticalAdjustment = min(150, max(0, (screenFrame.height - frame.height) / 2))
         let newOrigin = NSPoint(
             x: screenFrame.origin.x + (screenFrame.width - frame.width) / 2,
             y: screenFrame.origin.y + (screenFrame.height - frame.height) / 2 + verticalAdjustment

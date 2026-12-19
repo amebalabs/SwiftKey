@@ -25,7 +25,7 @@ struct OnboardingView: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 HotkeyRecorderField(hotkey: $settings.mainHotkey, gate: hotkeys.recordingGate,
-                                    placeholder: "Click to record your hotkey")
+                                    placeholder: "Click to record your hotkey", width: 220)
                 Text("Any key works: Home, F13, or a combination such as ⌥⇧⌘K. A modifier alone cannot be a hotkey.")
                     .font(.caption)
                     .foregroundStyle(.secondary)

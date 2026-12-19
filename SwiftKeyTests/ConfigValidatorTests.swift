@@ -217,7 +217,7 @@ struct ConfigValidatorTests {
         #expect(!issues.contains { $0.type == .invalidKey })
     }
 
-    @Test("Unknown multi-character keys are invalid", arguments: ["ab", "f21", "tab"])
+    @Test("Unknown multi-character keys are invalid", arguments: ["ab", "f25", "unknownkey"])
     func unknownKeysAreInvalid(_ key: String) {
         let issues = validator.validate(MenuItem(key: key, title: "Test", action: "open://https://example.com"))
 

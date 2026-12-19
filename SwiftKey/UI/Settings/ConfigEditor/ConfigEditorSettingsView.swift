@@ -1,42 +1,14 @@
 import SwiftUI
+import SwiftKeyLauncher
 import Yams
 import UniformTypeIdentifiers
 
 struct ConfigEditorSettingsView: View {
     @EnvironmentObject var configManager: ConfigManager
-    @EnvironmentObject var settings: SettingsStore
-    @EnvironmentObject var approvalGate: ApprovalGate
+    @ObservedObject var viewModel: ConfigEditorViewModel
     @State private var showingImportDialog = false
     @State private var showingValidationPanel = false
-    
-    var body: some View {
-        ConfigEditorSettingsContent(
-            configManager: configManager,
-            settings: settings,
-            approvalGate: approvalGate,
-            showingImportDialog: $showingImportDialog,
-            showingValidationPanel: $showingValidationPanel
-        )
-    }
-}
 
-// Internal view that can properly initialize the view model with the config manager
-private struct ConfigEditorSettingsContent: View {
-    let configManager: ConfigManager
-    let settings: SettingsStore
-    @Binding var showingImportDialog: Bool
-    @Binding var showingValidationPanel: Bool
-    @StateObject private var viewModel: ConfigEditorViewModel
-    
-    init(configManager: ConfigManager, settings: SettingsStore, approvalGate: ApprovalGate, showingImportDialog: Binding<Bool>,
-         showingValidationPanel: Binding<Bool>) {
-        self.configManager = configManager
-        self.settings = settings
-        self._showingImportDialog = showingImportDialog
-        self._showingValidationPanel = showingValidationPanel
-        self._viewModel = StateObject(wrappedValue: ConfigEditorViewModel(configManager: configManager, approvalGate: approvalGate))
-    }
-    
     var body: some View {
         VStack(spacing: 0) {
             // Show configuration error if present
@@ -128,7 +100,11 @@ private struct ConfigEditorSettingsContent: View {
                     Button("Choose Another File…") {
                         configManager.changeConfigFile()
                     }
-                    Button("Import…") {
+                    if let legacy = Launcher.current?.legacyBindings, !legacy.isEmpty {
+                        Button("Import Quick Menu…") { viewModel.reviewingLegacyMenu = true }
+                            .disabled(viewModel.isLoading || viewModel.errorMessage != nil)
+                    }
+                    Button("Import YAML…") {
                         showingImportDialog = true
                     }
                 } label: {
@@ -183,10 +159,9 @@ private struct ConfigEditorSettingsContent: View {
             .padding(.horizontal)
             .padding(.vertical, 10)
         }
-        .frame(minWidth: 800, minHeight: 600)
-        .frame(idealWidth: 900, idealHeight: 650)
+        .frame(minWidth: 666, minHeight: 460)
         .onAppear {
-            viewModel.loadConfiguration()
+            if !viewModel.hasUnsavedChanges && !viewModel.isLoading { viewModel.loadConfiguration() }
         }
         .fileImporter(
             isPresented: $showingImportDialog,
@@ -236,16 +211,5 @@ private struct ConfigEditorSettingsContent: View {
                 }
             }
         }
-    }
-}
-
-// MARK: - Preview
-
-struct ConfigEditorSettingsView_Previews: PreviewProvider {
-    static var previews: some View {
-        ConfigEditorSettingsView()
-            .frame(width: 700, height: 500)
-            .environmentObject(SettingsStore())
-            .environmentObject(ConfigManager.create())
     }
 }

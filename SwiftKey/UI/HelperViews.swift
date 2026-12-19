@@ -65,17 +65,20 @@ struct BlinkingIndicator: View {
 
 struct OptionKeyModifier: ViewModifier {
     @Binding var isOptionKeyPressed: Bool
+    @State private var monitor: Any?
 
     func body(content: Content) -> some View {
         content
             .onAppear {
-                NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged]) { event in
+                guard monitor == nil else { return }
+                monitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged]) { event in
                     isOptionKeyPressed = event.modifierFlags.contains(.option)
                     return event
                 }
             }
             .onDisappear {
-                NSEvent.removeMonitor(self)
+                if let monitor { NSEvent.removeMonitor(monitor) }
+                monitor = nil
             }
     }
 }

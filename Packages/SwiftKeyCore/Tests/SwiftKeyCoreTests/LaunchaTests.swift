@@ -226,7 +226,7 @@ import Testing
         #expect(all.allSatisfy { $0.quality == nil })
     }
     @Test func wrongLayoutQuery() {
-        #expect(names("ыф", [safari, slack, github], LaunchHistory()) == ["Safari"])
+        #expect(names("ыф", [safari, slack, github], LaunchHistory()) == ["Safari", "Slack"])
     }
 }
 
@@ -383,5 +383,16 @@ import Testing
         var settings = LaunchaSettings()
         settings.doubleTap = false
         #expect(!LeaderDoubleTap(settings).isEnabled)
+    }
+}
+
+extension NameMatcherTests {
+    @Test func launcherSearchRegressionQueries() {
+        for (query, name) in [("sfr", "Safari"), ("1pwd", "1Password"), ("1pvd", "1Password"),
+                               ("ыфа", "Safari"), ("my scripts", "MyScripts")] {
+            let candidate = LaunchaCandidate.app(bundleID: "example", name: name)
+            let matches = LaunchaSearch.results(for: query, in: [candidate], history: LaunchHistory(), now: Date())
+            #expect(matches.first?.candidate == candidate)
+        }
     }
 }

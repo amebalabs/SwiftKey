@@ -1,3 +1,4 @@
+import BobukCore
 // What the steps of a micro-app use outside SwiftKey: HTTP with a streamed body, the login keychain
 // and notifications.
 import Foundation
@@ -27,12 +28,14 @@ enum MicroAppHTTP {
         for header in request.headers { urlRequest.setValue(header.value, forHTTPHeaderField: header.name) }
         urlRequest.httpBody = request.body
         // The step's time limit stops the request; this only ends a connection that hangs.
-        urlRequest.timeoutInterval = TimeInterval(MicroAppChecker.maxTimeLimit)
+        urlRequest.timeoutInterval = max(TimeInterval(MicroAppChecker.maxTimeLimit), request.timeout ?? 0)
 
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
         configuration.httpCookieAcceptPolicy = .never
         configuration.httpShouldSetCookies = false
+        // An empty dictionary also ignores a PAC file: some proxies refuse what a direct connection gets.
+        if request.proxy == .direct { configuration.connectionProxyDictionary = [:] }
         let delegate = StreamingDelegate()
         let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
         let task = session.dataTask(with: urlRequest)

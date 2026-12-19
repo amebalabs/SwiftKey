@@ -106,9 +106,18 @@ struct MenuTreeView: NSViewRepresentable {
         // Restore selection if needed
         if let selectedItem = selectedItem,
            let item = context.coordinator.findItem(with: selectedItem.id) {
+            if outlineView.row(forItem: item) < 0,
+               let path = context.coordinator.indexPath(for: item.id, in: menuItems) {
+                var level = menuItems
+                for index in path.dropLast() {
+                    outlineView.expandItem(level[index])
+                    level = level[index].submenu ?? []
+                }
+            }
             let row = outlineView.row(forItem: item)
             if row >= 0 && outlineView.selectedRow != row {
                 outlineView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+                outlineView.scrollRowToVisible(row)
             }
         } else {
             outlineView.deselectAll(nil)

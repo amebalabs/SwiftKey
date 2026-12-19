@@ -1,3 +1,4 @@
+import BobukCore
 // Runs an AppleScript with /usr/bin/osascript, for the Finder and browser context of a micro-app.
 import Foundation
 import SwiftKeyCore

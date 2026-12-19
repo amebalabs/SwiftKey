@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		5A1C0D0100000000000000A4 /* SwiftKeyCore in Frameworks */ = {isa = PBXBuildFile; productRef = 5A1C0D0100000000000000A2 /* SwiftKeyCore */; };
 		5A1C0D0100000000000000A5 /* SwiftKeyRuntime in Frameworks */ = {isa = PBXBuildFile; productRef = 5A1C0D0100000000000000A3 /* SwiftKeyRuntime */; };
+		5A1C0D0100000000000000A7 /* SwiftKeyLauncher in Frameworks */ = {isa = PBXBuildFile; productRef = 5A1C0D0100000000000000A6 /* SwiftKeyLauncher */; };
 		FA409DFC2D58166200FCFC04 /* Yams in Frameworks */ = {isa = PBXBuildFile; productRef = FA409DFB2D58166200FCFC04 /* Yams */; };
 		FA409EA82D614C5400FCFC04 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = FA409EA72D614C5400FCFC04 /* Sparkle */; };
 /* End PBXBuildFile section */
@@ -79,6 +80,7 @@
 				FA409DFC2D58166200FCFC04 /* Yams in Frameworks */,
 				5A1C0D0100000000000000A4 /* SwiftKeyCore in Frameworks */,
 				5A1C0D0100000000000000A5 /* SwiftKeyRuntime in Frameworks */,
+				5A1C0D0100000000000000A7 /* SwiftKeyLauncher in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -156,6 +158,7 @@
 				FA409EA72D614C5400FCFC04 /* Sparkle */,
 				5A1C0D0100000000000000A2 /* SwiftKeyCore */,
 				5A1C0D0100000000000000A3 /* SwiftKeyRuntime */,
+				5A1C0D0100000000000000A6 /* SwiftKeyLauncher */,
 			);
 			productName = SwiftKey;
 			productReference = FA3044B12D43F59400BA98E2 /* SwiftKey.app */;
@@ -319,7 +322,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/bash;
-			shellScript = "# Copies the agent guide, the micro-app format and its examples from Packages/SwiftKeyCore/docs\n# into the app's Resources, so an agent reads the version that matches the installed SwiftKey.\nset -euo pipefail\nDOCS=\"$SRCROOT/Packages/SwiftKeyCore/docs\"\nDEST=\"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH\"\nmkdir -p \"$DEST/micro-apps\"\ncp -f \"$DOCS/CONFIGURING.md\" \"$DOCS/micro-apps/FORMAT.md\" \"$DEST/\"\nrsync -a --delete \"$DOCS/micro-apps/examples/\" \"$DEST/micro-apps/examples/\"\n";
+			shellScript = "# Copies the agent guide, the micro-app format and its examples from Packages/SwiftKeyCore/docs\n# into the app's Resources, so an agent reads the version that matches the installed SwiftKey.\nset -euo pipefail\nDOCS=\"$SRCROOT/Packages/SwiftKeyCore/docs\"\nDEST=\"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH\"\nmkdir -p \"$DEST/micro-apps\"\ncp -f \"$DOCS/CONFIGURING.md\" \"$DOCS/micro-apps/FORMAT.md\" \"$DEST/\"\nrsync -a --delete \"$DOCS/micro-apps/examples/\" \"$DEST/micro-apps/examples/\"\nrsync -a --delete \"$DOCS/micro-apps/gallery/\" \"$DEST/micro-apps/gallery/\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
@@ -714,6 +717,10 @@
 		5A1C0D0100000000000000A3 /* SwiftKeyRuntime */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = SwiftKeyRuntime;
+		};
+		5A1C0D0100000000000000A6 /* SwiftKeyLauncher */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SwiftKeyLauncher;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

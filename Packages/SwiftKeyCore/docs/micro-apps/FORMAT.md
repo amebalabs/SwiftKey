@@ -1,6 +1,6 @@
 # Micro-app format (`ting.microapp/2`)
 
-A micro-app is a small tool that SwiftKey runs from a menu item. It can ask for
+A micro-app is a small tool that SwiftKey runs from a key. It can ask for
 parameters, read the clipboard and the **context** of the start (the active app,
 the Finder selection, the browser tab, the selected text), show or copy its
 result, paste it into the app or press keys there. Its work is one shell command
@@ -11,15 +11,12 @@ Steps that several micro-apps share live once in a **library**.
 
 This document is for whoever writes micro-apps, a person or a coding agent such
 as Claude Code, Codex or pi. It is complete on its own and ships inside the app
-as `SwiftKey.app/Contents/Resources/FORMAT.md`. To change SwiftKey itself (menu
-items, settings), read `CONFIGURING.md` next to it.
+as `SwiftKey.app/Contents/Resources/FORMAT.md`. To change SwiftKey itself (key bindings,
+settings), read `CONFIGURING.md` next to it.
 
 ## Workflow
 
-The micro-apps folder is `micro/` next to SwiftKey's config file, with libraries in
-`micro/libs/` and problems logged in `micro-errors.log` next to the config. The
-paths below are for the default config `~/Documents/menu.yaml`; SwiftKey
-Settings › Config Editor shows the config file in use.
+The paths below assume the default `~/Documents/menu.yaml`. For a custom menu, use the `micro` folder beside that menu. The app follows `SWIFTKEY_CONFIG` in debug and test builds only.
 
 1. Read this document, including the [examples](#examples).
 2. Look in `~/Documents/micro/libs/` for a library that already does the work.
@@ -47,8 +44,8 @@ Settings › Config Editor shows the config file in use.
    The person approves the file at its first start. Tell them the id, the file
    and any environment variable or keychain item it needs.
 
-With `SWIFTKEY_CONFIG=/tmp/x.yaml` set, the folder is `/tmp/x.yaml.micro/` and the
-log `/tmp/x.yaml.micro-errors.log`.
+With `SWIFTKEY_CONFIG=/tmp/menu.yaml` set, the folder is `/tmp/menu.yaml.micro/` and the
+log `/tmp/menu.yaml.micro-errors.log`.
 
 ## File
 
@@ -59,8 +56,9 @@ name: DNS lookup                 # optional; shown in menus; default: the id
 description: Look up a domain.   # required, one line
 tools: [dig, whois]              # optional; programs the code needs on PATH
 hidden: false                    # optional; true: not listed in launcha
+icon: 🌐                         # optional; one emoji or letter, or an SF Symbol name
 remember: true                   # optional; false: do not offer the last values
-timeout: 60                      # optional; seconds for the whole run, 1 to 300
+timeout: 60                      # optional; seconds for the whole run, 1 to microApps.maxTimeout (default 300)
 
 params:                          # optional; asked in this order
   - name: domain                 # a-z, 0-9, _ → ${params.domain}, $TING_DOMAIN
@@ -79,20 +77,55 @@ command: |                       # one shell command, or `steps:` (exactly one o
 output:                          # optional; without it nothing is shown or copied
   to: [panel]                    # clipboard, panel, app; app not with panel
   as: console                    # markdown (default) | console | text | code
+  terminal: false                # optional, console only: cursor moves and erase codes
 ```
 
 - The id is kebab-case: `a-z` and `0-9` words joined by `-`. Two files with one id:
   the first by file name works, the second is broken.
 - `name`, `description` and `prompt` are one line. `hidden`, `remember` and
   `required` are `true` or `false`, not `yes` or `"true"`.
+- `icon` is shown in the leader menu, launcha and Settings in place of the
+  terminal symbol: one character (an emoji such as `🌐` or a letter) or the name
+  of an SF Symbol in lower case, such as `globe` or `text.magnifyingglass`. A
+  symbol name macOS does not know shows the terminal symbol. The person can set
+  another icon in Settings › Micro-apps; that one is kept in `microIcons` of
+  `launcher.json` and wins over the file.
 - A file may also have `inherit: LIBRARY` (see [Inheriting a library](#inheriting-a-library))
   and `context: [SOURCE, …]` (see [Context](#context)).
 - Every param must be read by some step. Required params are always shown in
   the parameter panel, optional ones behind `⌘O`. Remembered values are stored as
   plain text: never use a remembered param for a secret.
-- `output.as`: `markdown` shows headings, lists, bold, italic, code, quotes and
-  tables; `console` shows ANSI colours; `text` is plain; `code` is monospaced.
-  Errors always show as console text.
+- `output.as`: `markdown` shows headings, lists, bold, italic, code, quotes,
+  tables and links; `console` shows ANSI colours; `text` is plain; `code` is
+  monospaced. Errors always show as console text. `console` and `code` use SF
+  Mono, the system monospaced font, whatever font the person's terminal uses:
+  block elements (`█▏░`, `▁▂▃`) and most symbols are in it, Nerd Font icons are
+  not and do not show properly.
+- In `console`, a carriage return works as in a terminal: the text after `\r`
+  replaces the whole line, in the panel while the output comes and in the result,
+  so `printf '\r%s' "$value"` keeps one line up to date. A clear screen
+  (`\033[2J`, usually written `\033[H\033[2J`) replaces all output so far, so a step
+  can redraw a block of lines: print the whole block after it on each update.
+  `\r\n` stays a line break; the next step gets the output as written.
+- `output.terminal: true` keeps `console` output as a terminal screen. Backspace,
+  cursor moves (`\033[nA` up, `B` down, `C` right, `D` left, `E` next line, `F`
+  previous line, `G` column, `H` row and column, rows counted from the start of
+  the output) and erase in line and in display (`\033[nK`, `\033[nJ`) work too, so a
+  step can rewrite only the lines that change. Such a step can run past the 1 MB
+  output limit: only what is shown counts, and when that is longer the oldest
+  lines are dropped. Without it, these codes are dropped.
+- A markdown link is `[text](target)`. The target is an `http`, `https` or
+  `mailto` URL, a `file` URL or an absolute path (`/…` or `~/…`); write a target
+  with spaces as `[text](<~/My Folder>)`. Other targets stay literal text. A click
+  opens a web or mail link; a folder opens in Finder; any other file is shown
+  selected in Finder and is never opened, so output from the web or an AI cannot
+  start a script or an app. Every link is underlined: a web or mail link has the
+  link colour, a file link keeps the text colour with a faint underline. The
+  first click on any link shows a warning with its target; the user opens the
+  link once, and SwiftKey does not ask again.
+- A code block fenced as ```` ```links ```` stays monospaced, so a tree drawn
+  with `├──` lines stays aligned, but its `[text](target)` links work. Only links
+  are markdown there; write `\\` and `\]` in a link text for `\` and `]`.
 - `output.to: [app]` pastes the result into the app that was in front at the
   start, as a [`paste` step](#keys-and-paste) does, and puts the clipboard back;
   `[clipboard, app]` leaves the result on the clipboard. `app` cannot go with
@@ -107,8 +140,9 @@ output:                          # optional; without it nothing is shown or copi
 - Every step runs as the user, with full rights, no sandbox, in the home folder,
   with the environment of the user's login shell (`PATH`, `OPENAI_API_KEY` and
   every other exported variable). SwiftKey reads that environment at start and on
-  each change in the micro-apps folder. `LANG` and `LC_*` are not passed on:
-  shell code that handles non-ASCII text sets `LC_ALL=en_US.UTF-8` itself.
+  each change in the micro-apps folder. `LANG`, `LANGUAGE` and `LC_*` are not
+  passed on: shell code that handles non-ASCII text sets `LC_ALL=en_US.UTF-8`
+  itself.
 - Programs of `tools`, and `python3` for a `python` step, must be on that PATH,
   else nothing runs. `python3` needs the Xcode Command Line Tools. Use only tools
   that ship with macOS 14, or list the others in `tools`.
@@ -120,6 +154,79 @@ output:                          # optional; without it nothing is shown or copi
 - The whole run may take `timeout` seconds; a step may have a shorter `timeout`.
   `Esc` stops the run. While it runs, the panel names the running step and shows
   the output of the last step while it comes.
+
+## lowkey steps
+
+Use a native step instead of wrapping `lowkeyctl` in `command:`. The `lowkey:`
+value is the saved alias. Each row below is one possible literal `action:`:
+
+| Action | Action-specific YAML fields | What it does |
+|---|---|---|
+| `open`, `hide`, `toggle` | none | Show, hide or toggle the saved-site window. |
+| `rewind` | none | Show the window and load its configured start URL. |
+| `status`, `inspect` | optional `as: json` | Read window state or list labelled controls without activating the window. |
+| `wait` | optional `label`, standard step `timeout` | Wait for the DOM, or for one visible enabled control; never clicks. |
+| `click` | `label` | Click one matching button or link. |
+| `fill`, `select` | `field`, `value` | Set text or select one option by display text. |
+| `upload` | `file`, optional `field` | Attach one file to a file input. |
+| `save-pdf` | `file` | Print the entire current document to a PDF file without a print dialog. Requires SwiftKey 0.7.16 and lowkey 0.1.2 or later. |
+
+Only `status` and `inspect` replace the pipeline input with their output. All other
+actions pass it through on success. For inspection or page actions, the site
+window must already be open; `status` also works when it is closed.
+
+```yaml
+format: ting.microapp/2
+description: Attach the selected Finder file to a saved site.
+input: none
+context: [finder]
+steps:
+  - lowkey: HA
+    action: upload
+    file: "${context.finder.selection}"
+    field: Document
+```
+
+Replace `HA` with the saved alias and select exactly one regular file
+(up to 8 MiB). `field` matches an exact HTML/ARIA label; omit it only when the
+page has a single file input. Attaching does not submit the form, but the site
+may upload immediately. `click` takes an exact button/link `label`; `rewind`
+shows the saved site's start page. Alias, label, file and field are templates;
+`action` is literal. Requires `/Applications/lowkey.app/Contents/Helpers/lowkeyctl`.
+The console `run` requires `--allow-effects`; failures stop the run without retry.
+
+`inspect` (control types and labels, no input values) and `status` (window state)
+produce text instead of passing input on; set `as: json` for machine-readable output.
+`wait` waits for DOM readiness, or for one visible enabled control if given a `label`.
+Set the step's `timeout` in seconds. `fill` and `select` take `field` and `value`:
+select uses option display text. Neither submits the form. These page actions use
+the saved origin and exact, whitespace-normalized labels. No shell quoting is needed.
+
+To export a page as PDF (SwiftKey 0.7.16 and lowkey 0.1.2 or later):
+
+```yaml
+format: ting.microapp/2
+description: Save a demo page as PDF.
+input: none
+timeout: 60
+steps:
+  - lowkey: demo
+    action: save-pdf
+    file: ~/Desktop/demo-page.pdf
+    timeout: 60
+```
+
+The site window must already be open on its saved origin. `file` is a template;
+`~` expands to the current user's home directory. Paths with spaces need no shell quoting.
+Use a `.pdf` extension and a new destination: existing files are never overwritten.
+The step uses lowkey's A4 print layout, including content below the viewport and print CSS.
+It does not load lazy content or expand virtualized lists. Input passes through unchanged.
+Run with `swiftkey-micro run FILE.yaml --allow-effects`; failures stop the pipeline without retry.
+
+`preview: markdown` pauses in the SwiftKey panel to display the previous step's output.
+`text`, `code` and `console` are also supported. Return passes the original input
+on unchanged; Esc cancels the whole run. Console `run` rejects interactive previews
+before executing any steps.
 
 ## Context
 
@@ -155,16 +262,16 @@ context: [app, finder]
   browser; without that, the micro-app does not start and the panel says what to
   allow. Without the Accessibility permission, the micro-app does not start and
   SwiftKey opens a window that shows how to turn it on: drag SwiftKey into System
-  Settings › Privacy & Security › Accessibility. SwiftKey Settings › General
-  shows whether SwiftKey has it.
+  Settings › Privacy & Security › Accessibility. Settings › Micro-apps shows
+  whether SwiftKey has it.
 - The approval panel shows what the micro-app reads. A library lists its own
   `context`; a micro-app that calls it needs no `context` for it.
 
 ## Steps
 
 `steps` is a list. The **kind key** of a step says what it does and holds its main
-value: `command`, `python`, `url`, `ai`, `text`, `json`, `open`, `notify`, `keys`,
-`paste` or `call`. Exactly one kind key per step. Every step can also have:
+value: `command`, `python`, `url`, `ai`, `chatta`, `text`, `json`, `open`, `notify`, `keys`,
+`paste`, `call`, `ask` or `choose`. Exactly one kind key per step. Every step can also have:
 
 | Key | Value |
 |---|---|
@@ -173,6 +280,90 @@ value: `command`, `python`, `url`, `ai`, `text`, `json`, `open`, `notify`, `keys
 | `timeout` | Whole seconds, 1 to the file's `timeout`. |
 | `params` | A map of `name: value` lines (values with variables): params of this step only, read as `${params.NAME}` and `$TING_NAME` over a file param with the same name. For `call`, the library's params. |
 | `stream` | `true`: a `command` or `python` step starts with the step before it and reads its output while it comes. Not for the first step, not with `stdin`. |
+
+### `ask` and `choose`
+
+Interactive steps ask for an answer **during** the run, unlike file `params`,
+which are asked before it starts. Their output is the next step's input;
+`id` also makes it available as `${steps.ID}` or `$TING_STEP_ID` later.
+The panel has no Continue button: every footer hint of a micro-app panel
+works with a click as well as with its key.
+
+```yaml
+format: ting.microapp/2
+description: Ask for a topic and choose a question.
+input: none
+steps:
+  - ask: Which topic?
+    id: topic
+    placeholder: Enter a topic
+  - text: |
+      What is useful about ${input}?
+      What is difficult about ${input}?
+  - choose: Choose a question
+    id: question
+  - ask: What do you already know?
+    multiline: true
+    required: false
+  - text: |
+      Topic: ${steps.topic}
+      Question: ${steps.question}
+      Notes: ${input}
+output:
+  to: [panel]
+```
+
+`ask` is the prompt, with variables. Options:
+
+| Key | Value |
+|---|---|
+| `default` | Initial text, with variables; empty by default. Use `${input}` explicitly to edit the previous output. |
+| `placeholder` | One-line hint shown in the empty field, with variables; not part of the answer. |
+| `multiline` | `false` by default: Return continues. With `true`, Return inserts a line break and Command-Return continues. |
+| `required` | `true` by default: an empty or whitespace-only answer cannot continue. With `false`, an empty answer is allowed. |
+
+`choose` is the prompt, with variables; `choose: ""` shows the list without a
+heading. Its input is either one option per
+nonempty line or a JSON array. Line values are preserved, including spaces;
+blank lines are ignored. JSON accepts strings or objects:
+
+```json
+[
+  {"title": "June report", "subtitle": "PDF · Downloads", "value": "/tmp/report.pdf"},
+  {"title": "Ask another question", "value": "question"}
+]
+```
+
+Objects need nonempty string `title` and string `value`; `subtitle` is an
+optional string. SwiftKey displays the title and subtitle, but passes only `value`
+on. An optional string `copy` makes Command-Return copy that text for the
+selected option and end the run without later steps, like Esc, with a
+"Copied" toast. Use it for the part worth copying, such as a link's URL. On an
+option without `copy`, Command-Return continues like Return. A JSON string is
+both its label and value. Input starting with `[` or `{` is parsed strictly as
+JSON; malformed JSON or invalid items fail the step.
+Use a JSON array for line values that begin with those characters or contain
+line breaks. An empty list stops the run with “No options”; no later step runs.
+
+Type to filter titles and subtitles, use Up/Down to select, and Return or a
+click on an option to confirm. There is no custom answer or multiple selection.
+Even one option needs confirmation. Filtering to no matches leaves nothing to
+confirm; clear the filter to see the list again.
+
+`details: true` widens the panel and shows the selected option's `value` beside
+the list, as monospaced, selectable text: useful when the value is longer than
+its title, such as a snippet. Filtering still matches titles and subtitles only.
+
+Esc cancels the whole micro-app without running later steps. Answers are not
+remembered between runs. Time spent waiting for either answer does not count
+toward the micro-app or enclosing library timeout. Interactive steps do not
+expire while waiting, even with a step `timeout`. After an interactive step
+(or a library containing one), a program with `stream: true` starts only after
+the answer, with its complete input.
+
+Both steps require SwiftKey's panel. `swiftkey-micro check` validates them, but
+headless `swiftkey-micro run` refuses a file containing either step, including in
+libraries, **before running any step**.
 
 ### `command` and `python`
 
@@ -212,6 +403,7 @@ with an `id` as `$TING_STEP_ID`, the login-shell variables, and the variables of
 | `headers` | Map of headers. |
 | `body` | Text sent as is, or a map or list sent as JSON: plain `true`, `false`, numbers and `null` keep their type, everything else is a string. |
 | `form` | Map sent as `application/x-www-form-urlencoded`. Not with `body`. |
+| `proxy` | `system` (default): the proxy settings of macOS, including a PAC file. `none`: straight to the server, like curl, for a proxy that refuses the request. |
 
 The output is the response body. A status outside 200–299 fails the step.
 
@@ -233,10 +425,38 @@ The output is the response body. A status outside 200–299 fails the step.
 | `key` | Default `${OPENAI_API_KEY}` or `${ANTHROPIC_API_KEY}`; none with `base_url`. |
 | `system` | The system prompt. |
 | `base_url` | A compatible server, such as `http://localhost:11434/v1` (Ollama, LM Studio, OpenRouter). |
-| `temperature` | A number. |
+| `temperature` | A number. Recent Claude models accept only the default; leave it out for them. |
 | `max_tokens` | A whole number; default 8192 for `anthropic`. An answer cut at this limit fails the step. |
+| `proxy` | `system` (default) or `none`, as in a [`url` step](#url). |
+| `effort` | `anthropic` only: `low`, `medium`, `high`, `xhigh` or `max`, with variables. Lower is faster and thinks less; default is the model's own. Older models reject it (Claude Sonnet 4.5, Haiku 4.5), and `xhigh` needs Claude Opus 4.7 or later. |
 
 The answer streams into the panel word by word.
+
+### `chatta`
+
+Runs a headless one-shot prompt through a local ACP agent (no API key needed; uses the agent already signed in on this Mac).
+
+```yaml
+  - chatta: |
+      Summarize the following text in three bullet points:
+      ${input}
+    agent: antigravity
+    model: gemini-3.8-flash
+    effort: low
+    system: Be concise.
+```
+
+| Key | Value |
+|---|---|
+| `chatta` | The prompt, with variables (required). |
+| `agent` | Optional ACP preset id: `antigravity`, `codex`, `claude`, `pi`, `kimi`, `gemini` or `opencode`. Defaults to `config.chatta.agent` or the first installed agent. |
+| `model` | Optional model ID or name substring, with variables. Defaults to `config.chatta.model` or the agent's default. |
+| `effort` | Optional reasoning effort (`low`, `medium`, `high`, `xhigh` or `max`), with variables. Defaults to `config.chatta.effort`. |
+| `system` | Optional instruction prepended before the prompt, with variables. |
+| `access` | `text` (default, text-only without file access), `read` (read-only workspace access) or `write` (read/write workspace access). Always runs in a Seatbelt sandbox. |
+| `cwd` | Working directory for `access: read` or `access: write`, with variables (defaults to the run's working folder). Not allowed with `access: text`. |
+
+The answer streams into the panel while it arrives. In `swiftkey-micro run`, `access: write` requires `--allow-effects`.
 
 ### `text`, `json`, `open`, `notify`
 
@@ -245,6 +465,8 @@ The answer streams into the panel word by word.
 | `text: Hi ${input}` | Outputs the text with its variables. |
 | `json: items.0.name` | Reads the input as JSON and outputs the value at the path (keys and indexes joined by `.`; `.` is the whole document). A string gives its text; a map or list pretty JSON. |
 | `open: https://x.org/?q=${input\|url}` | Opens a URL or a file (`/…` or `~/…`); `app: Safari` picks the app. Passes its input on. |
+| `lowkey: HA` | See [lowkey steps](#lowkey-steps). `inspect` and `status` produce output; actions pass input on. |
+| `preview: markdown` | Display the input in SwiftKey and pause until Return or Esc. |
 | `notify: Done` | Shows a notification; `title:` optional. Passes its input on. |
 
 ### `keys` and `paste`
@@ -279,10 +501,64 @@ Every value of a step except shell and Python code can hold variables:
 | `${steps.ID}` | The output of an earlier step, without final line breaks. |
 | `${context.SOURCE.FIELD}` | A value of the [context](#context), such as `${context.app.name}`. |
 | `${NAME}` | A login-shell variable; unset fails the step. |
+| `${clipboard[-1]}` | Newest Clipbawd history item; `-2` is the preceding item. A fixed snapshot is taken after approval at run start. Text, links and colors give text, files give newline-separated paths. Images, videos, missing indices, disabled history and headless runs fail explicitly. Use in templates or `env:`, not directly in shell code. |
 | `${keychain.SERVICE}` | A generic password of the login keychain. Add one with `security add-generic-password -s SERVICE -a "$USER" -w`. |
 
 Filters after `|`, applied left to right: `url` (percent-encode), `json` (escape
 for inside a JSON string), `trim`, `base64`. `$${` is a literal `${`.
+
+### Clipboard history (SwiftKey 0.7.6)
+
+Use negative indices into Clipbawd's newest-first history:
+
+- `${clipboard[-1]}`: newest entry.
+- `${clipboard[-2]}`: preceding entry.
+- `${clipboard[-3]}`: third newest entry, and so on.
+
+Only negative integer indices are accepted; `0` and positive indices are errors.
+Use the full `${clipboard[-1]}` syntax, not `$clipboard[-1]`.
+Indices address all retained entries, not only text entries. An image at `-1`
+does not silently select an older text entry: it fails. Text, links and colors
+return text; files return newline-separated paths. An out-of-range index,
+disabled Clipbawd or a headless `swiftkey-micro run` fails explicitly.
+
+SwiftKey takes a snapshot when an approved micro-app starts executing, after its
+parameter form. The snapshot stays fixed through all steps and library calls;
+copying something during the run does not change its indices. Clipbawd's
+exclusions still apply. The approval panel identifies history access; review
+steps that may send this text to a server or save it to disk.
+
+For example, show the last two entries without changing the clipboard:
+
+```yaml
+format: ting.microapp/2
+description: Show the last two clipboard history entries
+input: none
+steps:
+  - text: |
+      Newest: ${clipboard[-1]}
+      Previous: ${clipboard[-2]}
+output:
+  to: [panel]
+```
+
+For a shell command, use `env:` and quote the variable. Never interpolate
+history into shell or Python code:
+
+```yaml
+format: ting.microapp/2
+description: Print the preceding clipboard history entry
+input: none
+steps:
+  - command: 'printf "%s" "$CLIP"'
+    env:
+      CLIP: ${clipboard[-2]}
+output:
+  to: [panel]
+```
+
+Filters work as usual, for example `${clipboard[-1]|trim|url}`.
+Clipbawd must be enabled in Settings › Clipbawd; no separate hotkey is required.
 
 ## Libraries
 
@@ -343,7 +619,7 @@ The file is the library with the file's keys over it:
 - `steps`: each item names a library step by `id` and changes only the keys it
   writes; maps inside (`params`, `env`, `headers`, `query`, `body`) merge key by
   key. A change cannot change the kind of a step or add a step;
-- the file keeps its own `id`, `name`, `hidden` and `remember`.
+- the file keeps its own `id`, `name`, `hidden`, `icon` and `remember`.
 
 A library param that no step reads any more, because step `params` set it, is
 not asked. Use `inherit` for micro-apps that differ only in values, such as one
@@ -385,9 +661,8 @@ with `@`, `` ` `` or `%`.
 ## Examples
 
 Each example passes `check` as it is. They are also in
-`Packages/SwiftKeyCore/docs/micro-apps/examples/` of the SwiftKey repository and
-in `SwiftKey.app/Contents/Resources/micro-apps/examples/`. The Python examples
-need the Command Line Tools; the translate and Claude examples need an API key; the
+`docs/micro-apps/examples/` of the SwiftKey repository. The Python examples need the
+Command Line Tools; the translate and Claude examples need an API key; the
 context examples need the permissions of their sources.
 
 ### Format JSON: `format-json.yaml`

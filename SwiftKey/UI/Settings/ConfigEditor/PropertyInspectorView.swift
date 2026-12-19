@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftKeyCore
+import SwiftKeyLauncher
 
 struct PropertyInspectorView: View {
     @Binding var selectedItem: MenuItem?
@@ -19,6 +20,9 @@ struct PropertyInspectorView: View {
         case shell = "Shell"
         case shortcut = "Shortcut"
         case dynamic = "Dynamic"
+        case panel = "Launcher Panel"
+        case window = "Arrange Window"
+        case layout = "Restore Layout"
         case micro = "Micro-app"
         
         var prefix: String? {
@@ -29,6 +33,9 @@ struct PropertyInspectorView: View {
             case .shell: return "shell://"
             case .shortcut: return "shortcut://"
             case .dynamic: return "dynamic://"
+            case .panel: return "panel://"
+            case .window: return "window://"
+            case .layout: return "layout://"
             case .micro: return "micro://"
             }
         }
@@ -40,6 +47,9 @@ struct PropertyInspectorView: View {
             if action.hasPrefix("shell://") { return .shell }
             if action.hasPrefix("shortcut://") { return .shortcut }
             if action.hasPrefix("dynamic://") { return .dynamic }
+            if action.hasPrefix("panel://") { return .panel }
+            if action.hasPrefix("window://") { return .window }
+            if action.hasPrefix("layout://") { return .layout }
             if action.hasPrefix("micro://") { return .micro }
             return .none
         }
@@ -53,6 +63,9 @@ struct PropertyInspectorView: View {
             case .shell: return "Shell Command"
             case .shortcut: return "Run Shortcut"
             case .dynamic: return "Dynamic Menu"
+            case .panel: return "Launcher Panel"
+            case .window: return "Arrange Window"
+            case .layout: return "Restore Layout"
             case .micro: return "Micro-app"
             }
         }
@@ -65,6 +78,9 @@ struct PropertyInspectorView: View {
             case .shell: return "terminal"
             case .shortcut: return "square.2.layers.3d"
             case .dynamic: return "list.bullet.indent"
+            case .panel: return "rectangle.on.rectangle"
+            case .window: return "rectangle.split.2x1"
+            case .layout: return "macwindow.on.rectangle"
             case .micro: return "puzzlepiece.extension"
             }
         }
@@ -107,7 +123,7 @@ struct PropertyInspectorView: View {
     @ViewBuilder
     private func itemSection(for item: MenuItem) -> some View {
         Section {
-            // A single character keeps its case; named keys are space, return and f1…f20.
+            // A single character keeps its case; named keys are space, return, tab and f1…f24.
             TextField("Key", text: Binding(
                 get: { item.key },
                 set: { newValue in
@@ -228,6 +244,28 @@ struct PropertyInspectorView: View {
 
         case .open:
             TextField("URL", text: value, prompt: Text("https://example.com"))
+                .onAppear { Launcher.current?.refreshLowkeySites() }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    Launcher.current?.refreshLowkeySites()
+                }
+            if let launcher = Launcher.current, launcher.lowkeyInstalled {
+                LabeledContent("lowkey") {
+                    Menu("Choose Saved Site…") {
+                        if let problem = launcher.lowkeyProblem {
+                            Text(problem)
+                        } else if launcher.lowkeySites.isEmpty {
+                            Text("No saved sites in lowkey")
+                        }
+                        ForEach(launcher.lowkeySites) { site in
+                            Menu(site.name == site.alias ? site.name : "\(site.name) (\(site.alias))") {
+                                Button("Open") { value.wrappedValue = site.url(.open).absoluteString }
+                                Button("Toggle") { value.wrappedValue = site.url(.toggle).absoluteString }
+                            }
+                        }
+                    }
+                    .fixedSize()
+                }
+            }
 
         case .shell:
             TextField("Command", text: value, prompt: Text("echo 'Hello World'"), axis: .vertical)
@@ -256,6 +294,38 @@ struct PropertyInspectorView: View {
                 }
             }
 
+        case .panel:
+            Picker("Panel", selection: value) {
+                Text("Choose a panel").tag("")
+                if value.wrappedValue == "selecta" {
+                    Text("Menu Editor (legacy import)").tag("selecta")
+                }
+                Text("Search").tag("launcha")
+                Text("Clipboard History").tag("clipbawd")
+                Text("Chat").tag("chatta")
+                Text("My Schedule").tag("schedule")
+                Text("Emoji & Symbols").tag("emojja")
+                Text("Switch Window").tag("windows")
+            }
+        case .window:
+            Picker("Command", selection: value) {
+                Text("Choose a command").tag("")
+                ForEach(WindowCommand.allCases) { Text($0.title).tag($0.rawValue) }
+            }
+        case .layout:
+            let windows = Launcher.current?.windowSettings
+            let current = windows?.layout(named: value.wrappedValue)
+            Picker("Layout", selection: Binding(get: { current?.name ?? value.wrappedValue },
+                                                set: { value.wrappedValue = $0 })) {
+                Text("Choose a layout").tag("")
+                if current == nil, !value.wrappedValue.isEmpty {
+                    Text("Missing — \(value.wrappedValue)").tag(value.wrappedValue)
+                }
+                ForEach(windows?.activeLayouts ?? []) { Text($0.name).tag($0.name) }
+            }
+            if windows?.activeLayouts.isEmpty != false {
+                Text("Save a layout in Settings → Windows.").font(.caption).foregroundStyle(.secondary)
+            }
         case .micro:
             microAppEditor(for: item, id: String(actionValue))
 
@@ -349,7 +419,7 @@ struct PropertyInspectorView: View {
             .disabled(item.submenu?.isEmpty ?? true)
             fieldError("batch")
 
-            optionToggle("Hidden", "Leave out of the menu and launcha; the key still works.", isOn: Binding(
+            optionToggle("Hidden", "Leave out of the menu and Search; the key still works.", isOn: Binding(
                 get: { item.hidden ?? false },
                 set: { newValue in
                     var updatedItem = item
@@ -388,7 +458,7 @@ struct PropertyInspectorView: View {
                     placeholder: "None",
                     problem: hotkeys.itemProblems[item.id],
                     conflict: { hotkey in
-                        hotkey == settings.mainHotkeyValue ? "\(hotkey.display) is the SwiftKey hotkey. Press another key." : nil
+                        hotkey == settings.mainHotkeyValue ? "\(hotkey.display) is the SwiftKey hotkey. Press another key." : Launcher.current?.conflict(hotkey)
                     }
                 )
             }

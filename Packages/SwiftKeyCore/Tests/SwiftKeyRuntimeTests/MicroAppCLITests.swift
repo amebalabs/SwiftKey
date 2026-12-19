@@ -157,3 +157,73 @@ extension MicroAppCLITests {
                        "swiftkey-micro: keys cmd+a: not sent; only SwiftKey sends to an app\nswiftkey-micro: paste 5 characters: not sent; only SwiftKey sends to an app\n")
     }
 }
+
+extension MicroAppCLITests {
+    func testCheckConfigReadsTheCompanionFileAndRejectsBrokenPreferences() async throws {
+        let menu = try file("- key: w\n  title: My Desk\n  action: layout://Office\n  hotkey: ctrl+option+t\n")
+        let companion = URL(fileURLWithPath: menu.path + ".launcher.json")
+        func check(_ json: String, exit: Int32, message: String) async throws {
+            try json.write(to: companion, atomically: true, encoding: .utf8)
+            let result = await ChildProcess.run(.init(executable: BuiltTool.swiftkeyMicro.path,
+                arguments: ["check-config", menu.path], environment: ["SWIFTKEY_CONFIG": menu.path],
+                workingDirectory: "/tmp", stdin: Data(), timeLimit: 10))
+            let output = String(decoding: result.stdout, as: UTF8.self)
+            XCTAssertEqual(result.end, .exited(exit), output)
+            XCTAssertTrue(output.contains(message), output)
+        }
+        try await check("{", exit: 1, message: "cannot check layout")
+        try await check("{}", exit: 1, message: "No layout named Office")
+        try await check(#"{"quicklinks":[{"name":"Docs","link":"https://example.org","hotkey":"ctrl+option+t"}]}"#,
+                        exit: 1, message: "Docs")
+        try await check(#"{"windowManagement":{"layouts":[{"name":"Desk","previousNames":["Office"]}]}}"#,
+                        exit: 0, message: ": ok")
+    }
+
+    func testMenuChecksLayoutAndGlobalOwnersAcrossFiles() throws {
+        let key = try XCTUnwrap(Hotkey(string: "ctrl+option+t"))
+        var config = LauncherConfig()
+        let data = Data("- key: w\n  title: Desk\n  action: layout://Office\n  hotkey: ctrl+option+t\n".utf8)
+        let folder = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        func issues() throws -> [String] { try MicroAppCLI.menuIssues(data, folder: folder, config: config) }
+        XCTAssertTrue(try XCTUnwrap(issues().first).contains("No layout named Office"))
+        config.windowManagement.layouts = [WindowLayout(name: "Office", windows: [])]
+        try WindowLayoutRules.rename("Office", to: "Work", in: &config)
+        XCTAssertEqual(try issues(), [])
+        config.quicklinks = [Quicklink(name: "Docs", link: "https://example.org", hotkey: key)]
+        XCTAssertTrue(try XCTUnwrap(issues().first).contains("Docs"))
+        config.quicklinks = []
+        config.windowManagement.layouts[0].hotkey = key
+        XCTAssertTrue(try XCTUnwrap(issues().first).contains("Work"))
+        config.windowManagement.shortcuts = [WindowShortcut(command: .center, hotkey: key)]
+        XCTAssertTrue(try XCTUnwrap(issues().first).contains(WindowCommand.center.title))
+        config.microHotkeys = [MicroShortcut(micro: "greet", hotkey: key)]
+        XCTAssertTrue(try XCTUnwrap(issues().first).contains("greet"))
+        config.microHotkeys = []
+        config.windowManagement.shortcuts = []
+        config.windowManagement.layouts[0].hotkey = nil
+        config.appHotkeys = [AppShortcut(id: "app:example", name: "Example", path: "/Applications/Example.app", hotkey: key)]
+        XCTAssertTrue(try XCTUnwrap(issues().first).contains("Example"))
+    }
+
+    func testCheckYAMLMenuAndBindings() throws {
+        let menu = """
+        - key: g
+          title: Work
+          hotkey: cmd+shift+b
+          submenu:
+            - key: B
+              title: Chat
+              action: panel://chatta
+            - key: b
+              title: Windows
+              action: window://center
+        """
+        let empty = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let issues = try MicroAppCLI.menuIssues(Data(menu.utf8), folder: empty, config: LauncherConfig())
+        XCTAssertEqual(issues, [])
+        let invalid = menu + "\n- key: g\n  hotkey: ⌘+shift+b\n  title: Broken\n  action: micro://not-installed\n"
+        let errors = try MicroAppCLI.menuIssues(Data(invalid.utf8), folder: empty, config: LauncherConfig())
+        XCTAssertEqual(errors.count, 3)
+        XCTAssertTrue(errors.contains { $0.contains("not-installed") })
+    }
+}

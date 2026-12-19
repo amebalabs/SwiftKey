@@ -1,3 +1,4 @@
+import SwiftKeyLauncher
 import AppKit
 
 class FacelessMenuController: DependencyInjectable {
@@ -53,6 +54,7 @@ class FacelessMenuController: DependencyInjectable {
 
     func updateStatusItem() {
         Task { @MainActor in
+            statusItem.isVisible = sessionActive || !(Launcher.current?.showsMenuBarIcon ?? false)
             let imageConfig = NSImage.SymbolConfiguration(pointSize: 20, weight: .medium, scale: .small)
             if sessionActive {
                 statusItem.button?.title = ""
@@ -111,6 +113,7 @@ class FacelessMenuController: DependencyInjectable {
     func startSession() {
         guard !sessionActive else { return }
         sessionActive = true
+        Task { @MainActor in Launcher.current?.menuVisibilityChanged(true) }
         NSApp.activate(ignoringOtherApps: true)
         startAnimationTimer()
         updateStatusItem()
@@ -156,6 +159,7 @@ class FacelessMenuController: DependencyInjectable {
     }
 
     func endSession() {
+        if sessionActive { Task { @MainActor in Launcher.current?.menuVisibilityChanged(false) } }
         sessionActive = false
         if let monitor = localMonitor {
             NSEvent.removeMonitor(monitor)

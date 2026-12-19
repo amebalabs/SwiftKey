@@ -73,7 +73,7 @@ private struct ConfigEditorContent: View {
     
     private var headerView: some View {
         HStack {
-            Text("Config Editor")
+            Text("Menu Editor")
                 .font(.title2)
                 .fontWeight(.semibold)
             

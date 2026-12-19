@@ -1,153 +1,103 @@
-import SwiftKeyCore
+import SwiftKeyLauncher
 import SwiftUI
 
 struct GeneralSettingsView: View {
-    @EnvironmentObject var settings: SettingsStore
+    @EnvironmentObject private var settings: SettingsStore
     @EnvironmentObject private var hotkeys: HotkeyCenter
-    @ObservedObject private var launchAtLogin = LaunchAtLogin.observable
-    @EnvironmentObject private var sparkleUpdater: SparkleUpdater
     @Environment(AccessibilityAccess.self) private var accessibility
-    @State private var promptCopied = false
 
     var body: some View {
         Form {
-            LaunchAtLogin.Toggle()
-            Picker("Overlay Style", selection: $settings.overlayStyle) {
-                ForEach(SettingsStore.OverlayStyle.allCases, id: \.self) { style in
-                    Text(style.rawValue).tag(style)
-                }
+            Section("Startup") {
+                LaunchAtLogin.Toggle()
+                LauncherPreferences(.menuBar)
             }
-
-            if settings.overlayStyle == .panel {
-                Toggle("Horizontal Layout", isOn: $settings.useHorizontalOverlayLayout)
-            }
-
-            Picker("Show SwiftKey on", selection: $settings.overlayScreenOption) {
-                ForEach(SettingsStore.OverlayScreenOption.allCases, id: \.self) { option in
-                    Text(option.rawValue).tag(option)
-                }
-            }
-            Divider()
-            HStack {
-                Text("Menu Reset Delay")
-                Slider(value: $settings.menuStateResetDelay, in: 0 ... 10, step: 0.5)
-                Text("\(settings.menuStateResetDelay, specifier: "%.1f")")
-            }
-            LabeledContent("Hot key") {
-                HotkeyRecorderField(hotkey: $settings.mainHotkey, gate: hotkeys.recordingGate,
-                                    placeholder: "Not set", problem: mainHotkeyProblem)
-            }
-            Toggle("Trigger hold mode", isOn: $settings.triggerKeyHoldMode)
-            HStack {
-                Text("Show menu after")
-                Slider(value: $settings.showMenuDelay, in: SettingsStore.showMenuDelayRange, step: 0.05)
-                Text("\(settings.showMenuDelay, specifier: "%.2f") s")
-            }
-            .help("Keys typed faster than this work without the menu ever showing. 0 shows it at once.")
-            Divider()
+            .id("system")
 
             Section {
-                LabeledContent("Accessibility") {
+                LabeledContent("Menu shortcut") {
+                    HotkeyRecorderField(hotkey: $settings.mainHotkey, gate: hotkeys.recordingGate,
+                                        placeholder: "Click to record", problem: mainHotkeyProblem,
+                                        conflict: { Launcher.current?.conflict($0, excluding: .leader) })
+                        .frame(maxWidth: 240, alignment: .trailing)
+                }
+                Toggle("Keep the menu open only while holding the shortcut", isOn: $settings.triggerKeyHoldMode)
+                LabeledContent("Show menu after") {
+                    Slider(value: $settings.showMenuDelay, in: SettingsStore.showMenuDelayRange, step: 0.05)
+                        .frame(width: 160).accessibilityLabel("Show menu after")
+                    Text("\(settings.showMenuDelay, specifier: "%.2f") s")
+                        .monospacedDigit().foregroundStyle(.secondary).frame(width: 54, alignment: .trailing)
+                }
+                LabeledContent("Reset menu after") {
+                    Slider(value: $settings.menuStateResetDelay, in: 0...10, step: 0.5)
+                        .frame(width: 160).accessibilityLabel("Reset menu after")
+                    Text("\(settings.menuStateResetDelay, specifier: "%.1f") s")
+                        .monospacedDigit().foregroundStyle(.secondary).frame(width: 54, alignment: .trailing)
+                }
+            } header: {
+                Text("Main menu")
+            } footer: {
+                Text("You can type a sequence before the menu appears. Set the delay to zero to show it immediately.")
+            }
+            .id("menu")
+
+            Section("Permissions") {
+                LabeledContent {
                     HStack(spacing: 8) {
                         if accessibility.isTrusted {
-                            Label("On", systemImage: "checkmark.circle.fill")
-                                .foregroundStyle(.green)
+                            Label("Allowed", systemImage: "checkmark.circle").foregroundStyle(.secondary)
                         } else {
-                            Label("Off", systemImage: "exclamationmark.circle")
-                                .foregroundStyle(.secondary)
+                            Text("Not allowed").foregroundStyle(Color.accentColor)
                             Button("Allow…") {
                                 NotificationCenter.default.post(name: .showAccessibilityHelp, object: nil)
                             }
                         }
                     }
+                } label: {
+                    Text("Accessibility")
+                    Text("Needed to manage windows, read selected text or paste into other apps.")
                 }
-                .help("Micro-apps need Accessibility to read the selected text or the front window, and to press keys or paste.")
             }
+            .id("accessibility")
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 accessibility.refresh()
             }
             .onAppear { accessibility.refresh() }
 
-            Section {
-                LabeledContent("Coding agent") {
-                    HStack(spacing: 8) {
-                        Button("Copy Prompt for Agent") { copyAgentPrompt() }
-                        if promptCopied {
-                            Text(AgentPrompt.toast)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .transition(.opacity)
-                        }
-                    }
-                }
-                .help("Copies a ready text that tells a coding agent such as Claude Code how to change your menu and write micro-apps. Add your task at its end.")
-            }
-
-            Section {
-                Toggle("Automatically check for updates", isOn: $settings.automaticallyCheckForUpdates)
-                Toggle("Receive beta updates", isOn: $settings.enableBetaUpdates)
-                    .help("Beta versions might contain bugs and are not recommended for production use")
-            }
-
-            Section {
-                HStack {
-                    Button("Check for Updates Now") {
-                        sparkleUpdater.checkForUpdates()
-                    }
-                    .disabled(!sparkleUpdater.canCheckForUpdates)
-
-                    if !sparkleUpdater.canCheckForUpdates {
-                        ProgressView()
-                            .controlSize(.small)
-                            .padding(.leading, 4)
-                    }
-                }
-                Text("Last checked: \(lastUpdateCheck)")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-
-            Section {
-                Text("Current Version: \(currentVersion)")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
+            LauncherPreferences(.shortcuts)
         }
-        .padding()
-        .frame(width: 420)
-    }
-
-    /// Copies the agent prompt for the config file in use and shows a short confirmation.
-    private func copyAgentPrompt() {
-        guard let config = AppPaths.current.configOverride ?? settings.configFileResolvedURL else { return }
-        AgentPromptSource.copy(AgentPromptSource.text(configURL: config), to: .general)
-        withAnimation { promptCopied = true }
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(2))
-            withAnimation { promptCopied = false }
-        }
+        .formStyle(.grouped)
     }
 
     private var mainHotkeyProblem: String? {
         if case .failed(let reason) = hotkeys.mainStatus { return reason }
         return nil
     }
-
-    private var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown"
-    }
-
-    private var lastUpdateCheck: String {
-        let date = UserDefaults.standard.object(forKey: "SULastCheckTime") as? Date ?? Date()
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .full
-        return formatter.localizedString(for: date, relativeTo: Date())
-    }
 }
 
-#Preview {
-    GeneralSettingsView()
-        .environmentObject(SettingsStore())
-        .environmentObject(HotkeyCenter())
-        .environment(AccessibilityAccess())
+struct AppearanceSettingsView: View {
+    @EnvironmentObject private var settings: SettingsStore
+
+    var body: some View {
+        Form {
+            Section("Menu overlay") {
+                Picker("Style", selection: $settings.overlayStyle) {
+                    ForEach(SettingsStore.OverlayStyle.allCases, id: \.self) { style in
+                        Text(style.rawValue).tag(style)
+                    }
+                }
+                if settings.overlayStyle == .panel {
+                    Toggle("Use horizontal layout", isOn: $settings.useHorizontalOverlayLayout)
+                }
+                Picker("Show SwiftKey on", selection: $settings.overlayScreenOption) {
+                    ForEach(SettingsStore.OverlayScreenOption.allCases, id: \.self) { option in
+                        Text(option.rawValue).tag(option)
+                    }
+                }
+            }
+            .id("overlay")
+            LauncherPreferences(.appearance)
+        }
+        .formStyle(.grouped)
+    }
 }

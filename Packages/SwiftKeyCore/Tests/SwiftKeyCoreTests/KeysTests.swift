@@ -3,7 +3,7 @@ import Testing
 @testable import SwiftKeyCore
 
 @Suite struct SequenceKeyTests {
-    static let named = ["space", "return"] + (1...20).map { "f\($0)" }
+    static let named = ["space", "return"] + (1...24).map { "f\($0)" }
     static let characters = Array("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*()-_=+[]{};:'\",.<>/?`~\\|").map(String.init)
 
     @Test(arguments: named) func namedKeys(_ name: String) {
@@ -29,7 +29,7 @@ import Testing
         #expect(SequenceKey.normalize("F5") == "f5")
     }
 
-    @Test(arguments: ["", "ab", "f0", "f21", "tab", " a", "a ", "\n", "\t", "\u{7}"])
+    @Test(arguments: ["", "ab", "f0", "f25", "badkey", " a", "a ", "\n", "\t", "\u{7}"])
     func invalidNames(_ name: String) {
         #expect(!SequenceKey.isValid(name))
         #expect(SequenceKey.normalize(name) == nil)

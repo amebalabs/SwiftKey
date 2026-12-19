@@ -24,7 +24,7 @@ The person asks in plain words, for example:
 | Console tool | `/Applications/SwiftKey.app/Contents/MacOS/swiftkey-micro` |
 | Micro-app format | `/Applications/SwiftKey.app/Contents/Resources/FORMAT.md` |
 
-The person can choose another config file in SwiftKey Settings › Config Editor,
+The person can choose another config file in SwiftKey Settings › Menu Editor,
 which shows the file in use. With `SWIFTKEY_CONFIG=/path/x.yaml` set, the config
 is that file, the micro-apps are in `/path/x.yaml.micro/` and the log is
 `/path/x.yaml.micro-errors.log`.
@@ -63,7 +63,7 @@ The config is a YAML list of menu items:
   `key: "u"` inside the item with `key: "t"`.
 - Each item has `key` and `title`, and either `action` or `submenu`.
 - `key`: one printable character (`a` and `A` are different keys; `A` is typed
-  with Shift), or one of `space`, `return`, `f1`…`f20`. Keys are Latin even when
+  with Shift), or one of `space`, `return`, `tab`, `f1`…`f24`. Keys are Latin even when
   the person types with another layout. In one submenu a key is used once.
 - `action`:
   - `launch://` and an app path or a bundle identifier
@@ -97,7 +97,7 @@ person still presses its key.
      Terminal, and you need `t` `a`.
 3. Copy the file to a backup in a temporary folder, then edit it. Keep it valid
    YAML in the shape above.
-4. SwiftKey shows problems in Settings › Config Editor: duplicate keys, invalid
+4. SwiftKey shows problems in Settings › Menu Editor: duplicate keys, invalid
    keys, hotkeys and actions, and `micro://` ids that do not load.
 5. Tell the person what changed and the backup path.
 
@@ -175,5 +175,84 @@ swiftkey-micro before you finish. Never put API keys into files and never touch
 My task:
 ```
 
-**Copy Prompt for Agent** in SwiftKey Settings › General copies a ready text
+**Copy Agent Prompt** in SwiftKey Settings › Micro-apps copies a ready text
 with the paths of this Mac.
+
+## Launcher panels and windows
+
+The YAML menu can open built-in tools and arrange windows. The same actions
+work from the editor, item hotkeys and search. Use one of these forms.
+
+```yaml
+- key: c
+  title: Clipboard History
+  action: panel://clipbawd
+- key: w
+  title: Left half
+  action: window://left-half
+- key: l
+  title: Work laptop
+  action: layout://work-laptop
+```
+
+Other panel names are `launcha`, `schedule`, `chatta`,
+`emojja` and `windows`. Use the editor's Arrange Window picker for all commands.
+Open SwiftKey Settings from the menu bar and choose a feature in the sidebar. Launcher preferences, quicklinks
+and layouts are stored in
+`~/Library/Application Support/SwiftKey/launcher.json`. A debug override uses
+`$SWIFTKEY_CONFIG.launcher.json`. The main menu stays in YAML.
+
+#### Window layouts
+
+Save a layout in Settings → Windows. Its entry in launcher.json looks like this.
+
+```json
+"windowManagement": {
+  "layouts": [
+    {
+      "name": "work-laptop",
+      "hotkey": "ctrl+option+1",
+      "windows": [
+        {
+          "app": "com.google.Chrome",
+          "title": "Inbox",
+          "index": 0,
+          "display": { "uuid": "37D8832A-2D66-02CA-B9F7-8F30A301B230", "name": "Studio Display", "width": 2560, "height": 1440 },
+          "frame": { "x": 0, "y": 0, "width": 0.5, "height": 1 }
+        }
+      ]
+    }
+  ]
+}
+```
+
+Use `layout://work-laptop` to refer to it from the main YAML menu. Choose **Restore Layout** in
+Menu Editor to pick a saved layout. Renaming a layout keeps its earlier names in `previousNames`
+so existing YAML, drafts and dynamic menu actions still work. Those names remain reserved until
+the layout is deleted. Deleting the layout removes all of its names.
+
+Menu Editor and `swiftkey-micro check-config menu.yaml` report missing layouts and conflicting
+global hotkeys. A shortcut can be used only once across the menu, launcher panels, apps,
+micro-apps, window commands, layouts and quicklinks.
+
+If lowkey is installed, choose **Open URL → Choose Saved Site…** in Menu Editor. Select a site
+and choose **Open** or **Toggle**. The resulting actions look like `open://lowkey://docs/open`
+and `open://lowkey://docs/toggle`.
+
+#### Menu sequences
+
+Open Settings → Menu Editor. Tree shows the hierarchy and item inspector. List
+shows full key paths, actions and hotkeys. Filter it by name, action, group or
+keys. Double-click a row to edit it in Tree.
+
+To move an item, select it and click **Record Sequence…** or click its keys in
+List. Type the full path starting at the top level. Delete removes a key, Escape
+cancels, and Return and Space are valid keys. Click **Apply** to update the
+draft. Missing groups are created. Choose a different path if a key is taken
+or a prefix already runs an action. Save to activate the new menu.
+
+Older builds kept a separate Quick Menu in the JSON `items` array. When that
+data exists, **…** next to the YAML path offers **Import Quick Menu…**. Review
+the proposed additions, re-record any conflicts and click **Add to Draft**.
+Skipped and unsupported items stay in the original file. An old
+`panel://selecta` action opens Menu Editor so you can review the import.

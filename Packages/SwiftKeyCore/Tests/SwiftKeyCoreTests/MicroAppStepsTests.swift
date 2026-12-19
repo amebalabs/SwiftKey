@@ -35,7 +35,7 @@ private func template(_ text: String) throws -> MicroAppTemplate {
             case .param: "upper"
             case .step: "P"
             case .keychain: "S"
-            case .context: "C"
+            case .context, .clipboard: "C"
             }
         }
         #expect(text == "q=a%20b%2F%C3%A4&k=KEY upperP S $HOME ${x}")
@@ -137,7 +137,7 @@ private func template(_ text: String) throws -> MicroAppTemplate {
             case .step: "S\"1"
             case .env: "T"
             case .keychain: ""
-            case .context: ""
+            case .context, .clipboard: ""
             }
         }
         #expect(request.url == "https://example.com/api/a%20b?q=x%26y")
@@ -171,7 +171,7 @@ private func template(_ text: String) throws -> MicroAppTemplate {
 
     @Test(arguments: [
         // (steps, line, message fragment); the steps start on line 5.
-        ("  - run: x\n", 5, "a step needs one of: command, python, url, ai, text, json, open, notify"),
+        ("  - run: x\n", 5, "a step needs one of: command, python, url, ai, chatta, text, json, open, notify"),
         ("  - command: x\n    python: y\n", 6, "a step has one kind"),
         ("  - command: x\n    method: GET\n", 6, "unknown key `method` in steps[0] (command)"),
         ("  - text: ${params.nope}\n", 5, "`${params.nope}` is not a declared param"),

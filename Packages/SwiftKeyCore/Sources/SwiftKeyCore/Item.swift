@@ -72,24 +72,3 @@ public struct Item: Equatable, Sendable {
         return nil
     }
 }
-
-public enum UnknownKeyBehavior: String, Sendable, CaseIterable {
-    case shake, close
-}
-
-/// Launcha settings: the name search panel.
-public struct LaunchaSettings: Equatable, Sendable {
-    /// Allowed range of `doubleTapWindow`.
-    public static let doubleTapWindowRange: ClosedRange<Double> = 0.1...1.0
-
-    /// Separate global hotkey for launcha. nil (default) means no separate hotkey.
-    public var hotkey: Hotkey? = nil
-    /// A double tap of the leader opens launcha. On by default.
-    public var doubleTap: Bool = true
-    /// Maximum seconds between the two leader presses of a double tap.
-    public var doubleTapWindow: Double = 0.3
-    /// A query of digits and an operator shows its value first. On by default.
-    public var calculator: Bool = true
-
-    public init() {}
-}

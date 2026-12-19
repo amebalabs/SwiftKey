@@ -99,7 +99,7 @@ class DeepLinkHandler: DependencyInjectable {
                 continue
             }
             let action = found.action.flatMap(MenuItemTree.action(for:))
-            if action?.runsCode == true {
+            if action?.runsCode == true || found.action.flatMap(LauncherAction.init) != nil {
                 return .navigate(groups: groups, hint: "Press \(found.key) to run \(found.title)")
             }
             return .run(found, path: groups.map(\.title))

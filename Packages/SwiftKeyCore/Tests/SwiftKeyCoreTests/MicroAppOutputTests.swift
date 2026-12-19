@@ -56,7 +56,7 @@ import Testing
     @Test func unknownEscapeCodesAreDropped() {
         let text = "\u{1B}[2J\u{1B}[H\u{1B}]0;title\u{07}\u{1B}]8;;https://x\u{1B}\\link\u{1B}]8;;\u{1B}\\ "
             + "\u{1B}(B\u{1B}7\u{1B}[?25lprogress\r50%\u{08}\n\tend\u{1B}[K\u{1B}"
-        #expect(ConsoleText.plain(text) == "link progress50%\n\tend")
+        #expect(ConsoleText.plain(text) == "50%\n\tend")
         #expect(ConsoleText.parse(text).allSatisfy { $0.style == .plain })
     }
 

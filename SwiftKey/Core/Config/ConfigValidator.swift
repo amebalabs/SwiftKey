@@ -5,7 +5,7 @@ import SwiftKeyCore
 final class ConfigValidator {
 
     /// The message for a key that is neither one character nor a named key.
-    static let invalidKeyMessage = "Key must be one character, space, return or f1…f20"
+    static let invalidKeyMessage = "Key must be one character, space, return, tab, f1…f24 or another supported named key"
 
     /// The loaded micro-apps, so a `micro://` item can be checked; nil checks only the id's form.
     private let microApps: MicroAppCatalog?
@@ -87,7 +87,7 @@ final class ConfigValidator {
         // Check for duplicate keys at this level
         var seenKeys: [String: UUID] = [:]
         for item in items {
-            if let existingId = seenKeys[item.key] {
+            if let existingId = seenKeys[SequenceKey.normalize(item.key) ?? item.key] {
                 issues.append(ValidationIssue(
                     type: .duplicateKey,
                     severity: .error,
@@ -106,7 +106,7 @@ final class ConfigValidator {
                     ))
                 }
             } else {
-                seenKeys[item.key] = item.id
+                seenKeys[SequenceKey.normalize(item.key) ?? item.key] = item.id
             }
 
             // Validate individual items
@@ -245,7 +245,7 @@ final class ConfigValidator {
             // Dynamic menus are valid
         } else if action.hasPrefix("micro://") {
             issues.append(contentsOf: validateMicroApp(String(action.dropFirst("micro://".count)), itemId: itemId, path: path))
-        } else if !action.isEmpty {
+        } else if !action.isEmpty, LauncherAction(action) == nil {
             // Unknown action type
             let knownPrefixes = ["launch://", "open://", "shortcut://", "shell://", "dynamic://", "micro://"]
             if !knownPrefixes.contains(where: { action.hasPrefix($0) }) {

@@ -290,6 +290,7 @@ struct CornerToastView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(Array(state.visibleMenu.enumerated()), id: \.element.id) { index, item in
                         ToastMenuItemView(item: item, index: index)
+                            .background(state.selectedID == item.id ? Color.accentColor.opacity(0.3) : .clear, in: RoundedRectangle(cornerRadius: 8))
                     }
                 }
             }
@@ -380,10 +381,6 @@ struct CornerToastView: View {
             case .none:
                 // No action taken - likely an invalid key
                 // Don't expand, just ignore
-                break
-                
-            default:
-                // For any other results, maintain current state
                 break
             }
         }

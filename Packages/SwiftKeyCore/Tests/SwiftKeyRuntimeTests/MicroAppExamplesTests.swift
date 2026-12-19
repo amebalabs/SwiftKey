@@ -1,3 +1,4 @@
+import BobukCore
 import Foundation
 import XCTest
 import SwiftKeyCore

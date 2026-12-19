@@ -1,9 +1,10 @@
+import BobukCore
 import Foundation
 
 /// One step of a micro-app script. The output of a step is the input (stdin) of the next one.
 public struct MicroAppStep: Equatable, Sendable {
     public enum Kind: String, Equatable, Sendable, CaseIterable {
-        case command, python, url, ai, text, json, open, notify, call, keys, paste
+        case command, python, url, ai, chatta, text, json, open, notify, lowkey, preview, call, keys, paste, choose, ask
     }
 
     /// A `key: template` line of `env`, `query`, `headers` or `form`, in file order.
@@ -15,6 +16,14 @@ public struct MicroAppStep: Equatable, Sendable {
             self.name = name
             self.value = value
         }
+    }
+
+    /// How a `url` or `ai` step reaches the server (`proxy:`).
+    public enum Proxy: String, Equatable, Sendable, CaseIterable {
+        /// The proxy settings of macOS, including a PAC file.
+        case system
+        /// Straight to the server, like curl: for a proxy that refuses the request.
+        case direct = "none"
     }
 
     public struct URLRequestStep: Equatable, Sendable {
@@ -34,13 +43,16 @@ public struct MicroAppStep: Equatable, Sendable {
         public var query: [Field]
         public var headers: [Field]
         public var body: Body?
+        public var proxy: Proxy
 
-        public init(url: MicroAppTemplate, method: String = "GET", query: [Field] = [], headers: [Field] = [], body: Body? = nil) {
+        public init(url: MicroAppTemplate, method: String = "GET", query: [Field] = [], headers: [Field] = [], body: Body? = nil,
+                    proxy: Proxy = .system) {
             self.url = url
             self.method = method
             self.query = query
             self.headers = headers
             self.body = body
+            self.proxy = proxy
         }
     }
 
@@ -60,10 +72,13 @@ public struct MicroAppStep: Equatable, Sendable {
         public var baseURL: MicroAppTemplate?
         public var temperature: MicroAppTemplate?
         public var maxTokens: MicroAppTemplate?
+        /// Anthropic only: sent as `output_config.effort`.
+        public var effort: MicroAppTemplate?
+        public var proxy: Proxy
 
         public init(prompt: MicroAppTemplate, provider: Provider, model: MicroAppTemplate, key: MicroAppTemplate? = nil,
                     system: MicroAppTemplate? = nil, baseURL: MicroAppTemplate? = nil, temperature: MicroAppTemplate? = nil,
-                    maxTokens: MicroAppTemplate? = nil) {
+                    maxTokens: MicroAppTemplate? = nil, effort: MicroAppTemplate? = nil, proxy: Proxy = .system) {
             self.prompt = prompt
             self.provider = provider
             self.model = model
@@ -72,6 +87,8 @@ public struct MicroAppStep: Equatable, Sendable {
             self.baseURL = baseURL
             self.temperature = temperature
             self.maxTokens = maxTokens
+            self.effort = effort
+            self.proxy = proxy
         }
 
         /// The key used when the step has no `key`: the provider's environment variable for its own
@@ -86,6 +103,52 @@ public struct MicroAppStep: Equatable, Sendable {
         }
     }
 
+    /// Headless one-shot ACP agent step (`chatta:`). Defaults to text-only sandboxed execution.
+    public struct ChattaStep: Equatable, Sendable {
+        public enum Access: String, Equatable, Sendable, CaseIterable {
+            case text, read, write
+        }
+
+        public var prompt: MicroAppTemplate
+        /// Optional ACP preset id (e.g. `antigravity`, `codex`, `claude`). `nil` uses `config.chatta.agent` or auto-detect.
+        public var agent: String?
+        public var model: MicroAppTemplate?
+        public var effort: MicroAppTemplate?
+        public var system: MicroAppTemplate?
+        public var access: Access
+        /// Working directory template when `access` is `.read` or `.write`.
+        public var cwd: MicroAppTemplate?
+
+        public init(prompt: MicroAppTemplate, agent: String? = nil, model: MicroAppTemplate? = nil,
+                    effort: MicroAppTemplate? = nil, system: MicroAppTemplate? = nil,
+                    access: Access = .text, cwd: MicroAppTemplate? = nil) {
+            self.prompt = prompt
+            self.agent = agent
+            self.model = model
+            self.effort = effort
+            self.system = system
+            self.access = access
+            self.cwd = cwd
+        }
+    }
+
+    public struct AskStep: Equatable, Sendable {
+        public var prompt: MicroAppTemplate
+        public var defaultValue: MicroAppTemplate?
+        public var placeholder: MicroAppTemplate?
+        public var multiline: Bool
+        public var required: Bool
+
+        public init(prompt: MicroAppTemplate, defaultValue: MicroAppTemplate? = nil,
+                    placeholder: MicroAppTemplate? = nil, multiline: Bool = false, required: Bool = true) {
+            self.prompt = prompt
+            self.defaultValue = defaultValue
+            self.placeholder = placeholder
+            self.multiline = multiline
+            self.required = required
+        }
+    }
+
     public enum Action: Equatable, Sendable {
         /// Shell code for `/bin/sh -c`, as written.
         case command(String)
@@ -93,10 +156,16 @@ public struct MicroAppStep: Equatable, Sendable {
         case python(String)
         case url(URLRequestStep)
         case ai(AIStep)
+        case chatta(ChattaStep)
         case text(MicroAppTemplate)
+        /// `details`: show the selected option's value beside the list.
+        case choose(MicroAppTemplate, details: Bool)
+        case ask(AskStep)
         case json(MicroAppJSONPath)
         case open(target: MicroAppTemplate, app: MicroAppTemplate?)
         case notify(message: MicroAppTemplate, title: MicroAppTemplate?)
+        case lowkey(alias: MicroAppTemplate, action: String, arguments: [MicroAppTemplate], json: Bool)
+        case preview(MicroApp.OutputStyle)
         /// Runs the steps of a library; the step's `params` are the library's params.
         case call(MicroAppLibrary)
         /// Presses keys in the app where the micro-app started, one after another.
@@ -140,10 +209,15 @@ public struct MicroAppStep: Equatable, Sendable {
         case .python: .python
         case .url: .url
         case .ai: .ai
+        case .chatta: .chatta
         case .text: .text
+        case .choose: .choose
+        case .ask: .ask
         case .json: .json
         case .open: .open
         case .notify: .notify
+        case .lowkey: .lowkey
+        case .preview: .preview
         case .call: .call
         case .keys: .keys
         case .paste: .paste
@@ -152,6 +226,15 @@ public struct MicroAppStep: Equatable, Sendable {
 
     /// `keys` and `paste` steps send input to the app where the micro-app started.
     public var sendsInput: Bool { kind == .keys || kind == .paste }
+
+    /// Interaction is a barrier even when a later program requests streaming input.
+    public var waitsForUser: Bool {
+        switch action {
+        case .ask, .choose, .preview: true
+        case .call(let library): library.steps.contains(where: \.waitsForUser)
+        default: false
+        }
+    }
 
     /// Command and python steps run a program; only they can stream their input.
     public var runsProgram: Bool { kind == .command || kind == .python }
@@ -177,11 +260,17 @@ public struct MicroAppStep: Equatable, Sendable {
             case nil: break
             }
         case .ai(let a):
-            result += [a.prompt, a.model] + [a.key, a.system, a.baseURL, a.temperature, a.maxTokens].compactMap { $0 }
-        case .text(let t):
+            result += [a.prompt, a.model] + [a.key, a.system, a.baseURL, a.temperature, a.maxTokens, a.effort].compactMap { $0 }
+        case .chatta(let c):
+            result += [c.prompt] + [c.model, c.effort, c.system, c.cwd].compactMap { $0 }
+        case .text(let t), .choose(let t, _):
             result.append(t)
+        case .ask(let ask):
+            result += [ask.prompt] + [ask.defaultValue, ask.placeholder].compactMap { $0 }
         case .open(let target, let app):
             result += [target] + [app].compactMap { $0 }
+        case .lowkey(let alias, _, let arguments, _): result += [alias] + arguments
+        case .preview: break
         case .notify(let message, let title):
             result += [message] + [title].compactMap { $0 }
         case .paste(let text):
@@ -318,16 +407,22 @@ public struct MicroAppHTTPRequest: Equatable, Sendable {
     /// In order; a later header with the same name replaces an earlier one when sent.
     public var headers: [(name: String, value: String)]
     public var body: Data?
+    /// Per-request connection/idle timeout override; `nil` uses `MicroAppChecker.maxTimeLimit`.
+    public var timeout: TimeInterval?
+    public var proxy: MicroAppStep.Proxy
 
-    public init(method: String, url: String, headers: [(name: String, value: String)] = [], body: Data? = nil) {
+    public init(method: String, url: String, headers: [(name: String, value: String)] = [], body: Data? = nil,
+                timeout: TimeInterval? = nil, proxy: MicroAppStep.Proxy = .system) {
         self.method = method
         self.url = url
         self.headers = headers
         self.body = body
+        self.timeout = timeout
+        self.proxy = proxy
     }
 
     public static func == (lhs: MicroAppHTTPRequest, rhs: MicroAppHTTPRequest) -> Bool {
-        lhs.method == rhs.method && lhs.url == rhs.url && lhs.body == rhs.body
+        lhs.method == rhs.method && lhs.url == rhs.url && lhs.body == rhs.body && lhs.timeout == rhs.timeout && lhs.proxy == rhs.proxy
             && lhs.headers.map(\.name) == rhs.headers.map(\.name) && lhs.headers.map(\.value) == rhs.headers.map(\.value)
     }
 
@@ -339,12 +434,14 @@ public struct MicroAppHTTPRequest: Equatable, Sendable {
         case badURL(String)
         case badNumber(key: String, value: String)
         case missingKey(String)
+        case badEffort(String)
 
         public var description: String {
             switch self {
             case .badURL(let url): "`\(url)` is not an http or https URL"
             case .badNumber(let key, let value): "`\(key)` is `\(value)`, not a number"
             case .missingKey(let name): "no API key: set `key:` in the step or the environment variable \(name)"
+            case .badEffort(let value): "`effort` is `\(value)`, not one of: \(ChattaSettings.effortChoices.joined(separator: ", "))"
             }
         }
     }
@@ -394,7 +491,7 @@ public struct MicroAppHTTPRequest: Equatable, Sendable {
         for field in step.headers {
             headers.append((field.name, try field.value.render(resolve)))
         }
-        return MicroAppHTTPRequest(method: step.method, url: url, headers: headers, body: body)
+        return MicroAppHTTPRequest(method: step.method, url: url, headers: headers, body: body, proxy: step.proxy)
     }
 
     public static let openAIBaseURL = "https://api.openai.com/v1"
@@ -429,6 +526,11 @@ public struct MicroAppHTTPRequest: Equatable, Sendable {
         }
         let temperature = try number(step.temperature, "temperature", integer: false)
         let maxTokens = try number(step.maxTokens, "max_tokens", integer: true)
+        let effort = try step.effort.map { template in
+            let text = try template.render(resolve).trimmingCharacters(in: .whitespaces)
+            guard ChattaSettings.effortChoices.contains(text.lowercased()) else { throw BuildError.badEffort(text) }
+            return text.lowercased()
+        }
 
         var fields: [String] = ["\"model\":" + MicroAppJSON.quote(model)]
         var headers: [(name: String, value: String)] = [("Content-Type", "application/json"), ("Accept", "text/event-stream")]
@@ -450,13 +552,15 @@ public struct MicroAppHTTPRequest: Equatable, Sendable {
             if let system { fields.append("\"system\":" + MicroAppJSON.quote(system)) }
             fields.append("\"messages\":[{\"role\":\"user\",\"content\":" + MicroAppJSON.quote(prompt) + "}]")
             fields.append("\"max_tokens\":" + (maxTokens ?? String(anthropicDefaultMaxTokens)))
+            if let effort { fields.append("\"output_config\":{\"effort\":" + MicroAppJSON.quote(effort) + "}") }
             headers.append(("anthropic-version", anthropicVersion))
             if !key.isEmpty { headers.append(("x-api-key", key)) }
         }
         if let temperature { fields.append("\"temperature\":" + temperature) }
         fields.append("\"stream\":true")
         guard isWebURL(url) else { throw BuildError.badURL(url) }
-        return MicroAppHTTPRequest(method: "POST", url: url, headers: headers, body: Data(("{" + fields.joined(separator: ",") + "}").utf8))
+        return MicroAppHTTPRequest(method: "POST", url: url, headers: headers, body: Data(("{" + fields.joined(separator: ",") + "}").utf8),
+                                   proxy: step.proxy)
     }
 }
 

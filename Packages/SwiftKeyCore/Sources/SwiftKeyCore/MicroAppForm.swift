@@ -1,3 +1,4 @@
+import BobukCore
 import Foundation
 
 /// The remembered values: by micro-app id, the parameter values of the last started run, as plain text.
@@ -190,15 +191,12 @@ public struct MicroAppForm: Equatable, Sendable {
 
 /// Letters typed in a choice field filter its options.
 public enum MicroAppChoiceFilter {
-    /// The options that contain `query`, ignoring case and diacritics; the ones that start with it
-    /// come first. An empty query gives every option. File order is kept within each group.
+    /// The options that `query` matches fuzzily (`FuzzyMatcher`: case, diacritics, scattered
+    /// letters, typos in longer queries, the wrong keyboard layout). Better matches come first:
+    /// exact, prefix, word start, initials, substring, scattered, typo; file order within equals.
+    /// A query without letters or digits gives every option.
     public static func options(_ choices: [String], matching query: String) -> [String] {
-        let query = query.trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty else { return choices }
-        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
-        let starts = choices.filter { $0.range(of: query, options: options.union(.anchored)) != nil }
-        let contains = choices.filter { !starts.contains($0) && $0.range(of: query, options: options) != nil }
-        return starts + contains
+        FuzzyMatcher.filter(choices, matching: query) { [$0] }
     }
 
     /// The marked option after the filter changed: the marked one while it still matches, else the
@@ -237,5 +235,51 @@ public enum MicroAppFormLayout {
     /// `true` when the content is taller than the space and the form must scroll.
     public static func scrolls(content: Double, panelHeight: Double) -> Bool {
         content > maxFormHeight(panelHeight: panelHeight)
+    }
+}
+
+/// Width and typography rules of the micro-app flow panel.
+public enum MicroAppPanelLayout {
+    /// Default card width for dialogs (approval, forms, non-preview prompts) and default result panels.
+    public static let defaultCardWidth: Double = Double(MicroAppsSettings.defaultResultWidth)
+    /// Minimum card width of a `choose` with `details`: the list plus the value beside it.
+    public static let choiceDetailsCardWidth: Double = 820
+    /// Width of the option list when details are shown beside it.
+    public static let choiceDetailsListWidth: Double = 300
+    /// Horizontal space around the card inside the window, for its shadow.
+    public static let panelHorizontalMargin: Double = 60
+    /// Horizontal screen margin kept outside the panel.
+    public static let screenHorizontalMargin: Double = 40
+    /// Horizontal padding inside the card around `SelectableText` (card padding + text inset + line padding).
+    public static let textHorizontalInset: Double = 40 + 12 + 10
+
+    /// Window width for a card of `cardWidth` points, clamped to `visibleWidth` when a screen width is given.
+    public static func panelWidth(cardWidth: Double, visibleWidth: Double? = nil) -> Double {
+        let desired = cardWidth + panelHorizontalMargin
+        guard let visibleWidth else { return desired }
+        let cap = max(320, visibleWidth - screenHorizontalMargin)
+        return min(desired, cap)
+    }
+
+    /// Card width that fits inside `panelWidth(cardWidth:visibleWidth:)`.
+    public static func effectiveCardWidth(cardWidth: Double, visibleWidth: Double? = nil) -> Double {
+        max(260, panelWidth(cardWidth: cardWidth, visibleWidth: visibleWidth) - panelHorizontalMargin)
+    }
+
+    /// Text container width inside a card of `cardWidth` points.
+    public static func textWidth(cardWidth: Double) -> Double {
+        max(120, cardWidth - textHorizontalInset)
+    }
+
+    /// Monospaced font size paired with `bodySize`.
+    public static func monoSize(forBodySize bodySize: Double) -> Double {
+        max(10, bodySize - 1)
+    }
+
+    /// Heading font sizes (H1…H6) scaled from `bodySize`. At the 13pt default: 20, 17, 15, 14, 13, 13.
+    public static func headingSize(level: Int, bodySize: Double) -> Double {
+        let offsets: [Double] = [7, 4, 2, 1, 0, 0]
+        let clamped = min(max(level, 1), 6) - 1
+        return bodySize + offsets[clamped]
     }
 }

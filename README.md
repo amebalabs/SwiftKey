@@ -36,7 +36,7 @@ SwiftKey is a powerful macOS productivity tool that provides quick access to app
   - Any key can be the main hotkey, alone or with modifiers (for example `Home` or `F13`)
   - Keys work with any keyboard layout, with the local letter shown as a hint
   - Type a sequence quickly and the menu never appears
-- 🔎 launcha: search your menu, apps and files by name, with a built-in calculator
+- 🔎 Search your menu, apps and files by name, with a built-in calculator
 - 🧩 Micro-apps: small YAML tools of shell, Python, HTTP and AI steps
 - 🛡️ Commands run only after you approve their exact text
 - 🔧 YAML-based configuration
@@ -309,6 +309,8 @@ SwiftKey uses YAML for configuration. Here's a comprehensive set of examples dem
 
 ### Micro-apps
 
+Open **Micro-App Gallery** from the menu bar, then **Browse Gallery**. SwiftKey checks the bundled catalog hashes and shows the YAML before installation. First use still requires approval. A micro-app can ask a question, show a searchable choice list or pause for a preview. Headless runs reject those steps before running any commands.
+
 ```yaml
 # Run a micro-app from micro/greet.yaml next to the config file
 - key: "m"
@@ -324,9 +326,12 @@ SwiftKey uses YAML for configuration. Here's a comprehensive set of examples dem
 - `shortcut://` — Run Apple Shortcuts
 - `dynamic://` — Generate dynamic menus
 - `micro://` — Run a micro-app by its id
+- `panel://` — Open `launcha`, `clipbawd`, `chatta`, `schedule`, `emojja` or `windows`
+- `window://` — Arrange the focused window, for example `window://left-half` or `window://next-display`
+- `layout://` — Restore a saved layout by name, for example `layout://Work Desk`
 
 ## Menu Item Properties
-- `key` — Trigger key: one character (`a` and `A` are different keys; `A` is typed with Shift), or `space`, `return`, `f1`…`f20`
+- `key` — Trigger key: one character (`a` and `A` are different keys; `A` is typed with Shift), or `space`, `return`, `f1`…`f24`
 - `icon` — SF Symbol name or omit for automatic icons
 - `title` — Display title
 - `action` — Action to execute
@@ -342,7 +347,7 @@ SwiftKey allows you to assign global hotkeys to menu items. Hotkeys work even wh
 
 Supported hotkey formats:
 - Modifiers: `cmd`, `ctrl`, `alt` (or `option`), `shift`
-- Keys: letters, numbers, function keys (`f1`–`f20`), arrows, `home`, `end`, `pageup`, `pagedown` and other special keys
+- Keys: letters, numbers, function keys (`f1`–`f24`), arrows, `home`, `end`, `pageup`, `pagedown` and other special keys
 - A key without modifiers works too, but a modifier on its own cannot be a hotkey
 - Examples:
   - `cmd+shift+a`
@@ -360,22 +365,43 @@ Hotkeys can:
 Record the main hotkey in Settings › General. Any key that is not a modifier works, alone or with modifiers: `Home`, `F13` or `⌥⇧⌘F`.
 
 - **Hold mode:** the menu stays open while you hold the key and closes when you release it.
-- **Double press:** pressing the main key twice quickly at the top level opens launcha (not in hold mode).
+- **Double press:** pressing the main key twice quickly at the top level opens Search (not in hold mode).
 - **Show menu after:** keys typed faster than this delay (0.25 s by default) run their item without the menu ever appearing. Set it to 0 to show the menu at once.
 - **Any keyboard layout:** keys are matched by the Latin letter of the physical key, so menus keep working with Russian, Ukrainian or any other layout. The menu shows the current layout's letter as a hint.
 - `Delete` goes back one level; at the top level it closes the menu.
 
-## launcha
+## Launcher
 
-launcha is a search panel for your menu, your apps and your files. Open it by pressing the main hotkey twice, with its own hotkey (Settings › launcha), or with `swiftkey://launcha`.
+Open **Search** from the menu bar, double-press your main key, set a separate shortcut in SwiftKey Settings → Search, or use `swiftkey://launcha`. Hold mode keeps the key-down and key-up behavior of your menu and disables double press.
 
-- Type part of a name and press `Return`. Matching ignores case and accents, understands word starts and initials (`vsc` → Visual Studio Code) and text typed with the wrong layout.
-- Menu items are listed with their path, such as `Developer › Git › Pull`, and run exactly as if you had typed their keys. Choosing a submenu opens the menu there.
-- Apps come from `/Applications`, `/System/Applications` and `~/Applications`; a running app comes to the front.
-- Files are searched with Spotlight only when nothing else matches. Desktop, Documents and Downloads are searched only after you allow it.
-- A query such as `2*(3+4)` or `200 + 15%` shows its value first; `Return` copies it. Turn this off in Settings › launcha.
-- `↑` `↓` choose, `⌘Return` shows the item in Finder, `Esc` closes.
-- Results rank by how often you opened them in the last seven days.
+- Search understands abbreviations, typos, accents and alternate keyboard layouts. Try `sfr` for Safari or `1pwd` for 1Password. Select a YAML group to enter it, or a command to use its regular approval and execution path.
+- Spotlight files can appear beside app and menu results. Press ⌘↓ to jump to files and ⌘Return to reveal an item in Finder. Desktop, Documents, Downloads and iCloud Drive have separate access controls in Settings → Search.
+- Type `5 yd to m`, `now + 2 days` or `2*(3+4)`. Return copies the result. ⌘Return leaves the clipboard alone.
+- Turn on System Settings, Apple Shortcuts, open windows or app switching history in Settings → Search. Use Quicklinks for searchable aliases and preferred apps.
+- In the main menu, arrows move between visible items. Return runs the selection unless the menu has its own Return binding. Both menu shortcuts open the same YAML menu.
+- In **My Schedule**, turn on **Show Now and Next in the main menu** to display events in the Default overlay. Use ↑ and ↓ to select an event. By default ⌘Return opens it and Return joins its meeting. Event shortcuts apply only while an event is selected.
+
+The menu bar also opens **Clipboard History**, **Chat**, **My Schedule**, **Emoji & Symbols** and **Switch Window**. Clipboard capture starts only after you enable it. Chat can use a local ACP agent or an OpenAI-compatible endpoint you configure. Window commands and saved layouts use macOS Accessibility. My Schedule requests Calendar access when you choose to connect it.
+
+### Settings
+
+Use the sidebar to choose a page, or press ⌘F to find a setting by name. Press Return to open the first match. Use ⌘[ and ⌘] to move back and forward. SwiftKey remembers the last page. You can hide the sidebar to give an editor more room.
+
+- **General** controls startup, menu shortcuts, hold mode and timing. **Appearance & Sound** controls the overlay, display, panel text size and sounds.
+- **Search** includes its shortcut, double press, calculator, conversions, result sources, file access and exclusions.
+- **Menu Editor** has Tree and List views of the same YAML menu. Filter the list by name, action or keys. Select an item in Tree and click **Record Sequence** to assign a full path. SwiftKey creates any missing groups. **Quicklinks**, **Micro-apps** and **Snippets** each have a separate page.
+- Choose **Clipboard History**, **Windows**, **My Schedule**, **Emoji & Symbols** or **Chat** for that feature’s shortcut and preferences.
+- **Configuration** imports or exports launcher preferences. **About & Updates** includes the release channel and update controls.
+
+Upgrading from Quick Menu? Open **Menu Editor** and choose **Import Quick Menu…** from the **…** menu next to the file path. Click a sequence to reassign it, then choose **Add to Draft** and **Save**. Conflicts are skipped. The old JSON bindings stay available for import and no longer run.
+
+Panels use SwiftKey’s materials and the macOS accent color. Older theme values in launcher files have no visual effect. Launcher configuration lives in `~/Library/Application Support/SwiftKey/launcher.json`, separate from your YAML and approvals. With a debug config override, it uses `$SWIFTKEY_CONFIG.launcher.json`.
+
+In Menu Editor, **Restore Layout** lists saved layouts. Renaming one keeps its old names working in YAML and unsaved drafts. If lowkey is installed, **Open URL → Choose Saved Site…** adds an Open or Toggle action. The editor checks global shortcuts against launcher tools before saving.
+
+To put the new tools in your existing menu, use the Menu Editor or add an action such as `panel://windows`, `window://left-half` or `layout://Work Desk`. See [launcher actions and saved layouts](Packages/SwiftKeyCore/docs/CONFIGURING.md#launcher-panels-and-windows).
+
+In Chat, **Configure SwiftKey** lets a trusted ACP agent edit your menu and micro-apps and automatically approves tool requests. Review [permissions and data access](SECURITY.md#launcher-permissions-and-data) before using it. For ordinary chat, tool access starts disabled.
 
 ## Micro-apps
 
@@ -397,22 +423,24 @@ output:
 ```
 
 - Micro-apps live in the `micro/` folder next to the config file, shared steps in `micro/libs/`. Problems are logged in `micro-errors.log` next to the config.
-- Bind one with `action: "micro://<id>"`, or pick it in the Config Editor. Every micro-app is also listed in launcha.
+- Bind one with `action: "micro://<id>"`, or pick it in the Menu Editor. Every micro-app is also listed in Search.
 - The format is described in full, with fifteen working examples, in [FORMAT.md](Packages/SwiftKeyCore/docs/micro-apps/FORMAT.md). It is compatible with [Ting](https://github.com/bobuk-io/ting) micro-apps.
 - The console tool `/Applications/SwiftKey.app/Contents/MacOS/swiftkey-micro` checks and runs micro-app files without the app:
 
   ```sh
+  swiftkey-micro check-config ~/Documents/menu.yaml
+  swiftkey-micro check-config "$HOME/Library/Application Support/SwiftKey/launcher.json"
   swiftkey-micro check --libs ~/Documents/micro/libs greet.yaml
   swiftkey-micro run greet.yaml --param who=World
   ```
 
-- **Coding agents:** Settings › General › Copy Prompt for Agent copies a ready text that tells Claude Code, Codex or another agent how to change your menu and write micro-apps. The guide it points to, [CONFIGURING.md](Packages/SwiftKeyCore/docs/CONFIGURING.md), ships inside the app.
+- **Coding agents:** Settings › Micro-apps › Copy Agent Prompt copies a ready text that tells Claude Code, Codex or another agent how to change your menu and write micro-apps. The guide it points to, [CONFIGURING.md](Packages/SwiftKeyCore/docs/CONFIGURING.md), ships inside the app.
 
 ## Command Approval
 
 `shell://` commands, `dynamic://` scripts and micro-apps run only after you approve their exact text. The first run, and every run after the text changes, shows an approval window with the command, its menu path and where it came from (your config, a snippet, or an edit made outside SwiftKey). `Cancel` is the default button, so a stray `Return` never approves anything.
 
-- Commands you type in the Config Editor are approved when you save.
+- Commands you type in the Menu Editor are approved when you save.
 - Commands from snippets or from edits made outside SwiftKey wait for your approval.
 - Approvals are stored in `~/Library/Application Support/SwiftKey/`, apart from the config, so a copied config never approves a command.
 
@@ -424,11 +452,11 @@ SwiftKey supports deep linking through the swiftkey:// URL scheme:
 
 This opens the menu and navigates through the specified path. When the target launches an app, opens a URL or runs a Shortcut, it runs at once. When it is a `shell://`, `dynamic://` or `micro://` item, the link only opens the menu at that item: you still press its key, so no web page can run your commands.
 
-`swiftkey://launcha` opens launcha.
+`swiftkey://launcha` opens Search.
 
 ## A Separate Config for Testing
 
-Set `SWIFTKEY_CONFIG` to a config file path to start SwiftKey with that file. Micro-apps are then read from `<config>.micro/`, data files (approvals, launcha history) are kept next to it with the config file name in front, and settings are kept in their own preferences domain, so your own config, data and settings are never touched:
+Set `SWIFTKEY_CONFIG` to a config file path to start SwiftKey with that file. Micro-apps are then read from `<config>.micro/`, data files (approvals, search history) are kept next to it with the config file name in front, and settings are kept in their own preferences domain, so your own config, data and settings are never touched:
 
 ```sh
 SWIFTKEY_CONFIG=/tmp/swiftkey-test/config.yaml /Applications/SwiftKey.app/Contents/MacOS/SwiftKey

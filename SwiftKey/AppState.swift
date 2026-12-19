@@ -6,6 +6,36 @@ final class MenuState: ObservableObject {
     @Published private(set) var breadcrumbs: [String] = []
     /// The keys of the entered groups, one per `menuStack` level.
     private(set) var keyPath: [String] = []
+    @Published private(set) var selectedID: UUID?
+
+    @Published private(set) var selectedEventID: String?
+
+    // The optional calendar shares a single selection with the root menu.
+    func moveSelection(by delta: Int, events: [String] = [], above: Bool = false, jump: Bool = false) {
+        let items = visibleMenu
+        let count = items.count + events.count
+        guard count > 0 else { return }
+        let eventStart = above ? 0 : items.count
+        let itemStart = above ? events.count : 0
+        let current = events.firstIndex(where: { $0 == selectedEventID }).map { eventStart + $0 }
+            ?? items.firstIndex(where: { $0.id == selectedID }).map { itemStart + $0 }
+        let next = jump ? (delta < 0 || items.isEmpty || events.isEmpty ? 0 : max(eventStart, itemStart))
+            : ((current ?? (delta > 0 ? -1 : 0)) + count + delta) % count
+        if events.indices.contains(next - eventStart) {
+            selectedEventID = events[next - eventStart]
+            selectedID = nil
+            hint = nil
+        } else {
+            selectedEventID = nil
+            let item = items[next - itemStart]
+            selectedID = item.id
+            hint = item.title + "  ↩"
+        }
+    }
+
+    func clearEventSelection() { selectedEventID = nil }
+
+    var selectedItem: MenuItem? { visibleMenu.first { $0.id == selectedID } }
     @Published var currentKey: String?
     @Published var lastExecutedAction: (() -> Void)? = nil
     @Published var lastActionTime: Date? = nil
@@ -14,6 +44,8 @@ final class MenuState: ObservableObject {
     @Published var hint: String?
 
     func reset() {
+        selectedID = nil
+        selectedEventID = nil
         menuStack = []
         breadcrumbs = []
         keyPath = []
@@ -22,6 +54,8 @@ final class MenuState: ObservableObject {
 
     /// Enters a group: its key, the title shown in the breadcrumbs, and its items.
     func push(key: String, title: String, items: [MenuItem]) {
+        selectedID = nil
+        selectedEventID = nil
         keyPath.append(key)
         breadcrumbs.append(title)
         menuStack.append(items)
@@ -29,6 +63,8 @@ final class MenuState: ObservableObject {
 
     /// Leaves the current group. Does nothing at the top level.
     func pop() {
+        selectedID = nil
+        selectedEventID = nil
         guard !menuStack.isEmpty else { return }
         menuStack.removeLast()
         if !breadcrumbs.isEmpty { breadcrumbs.removeLast() }

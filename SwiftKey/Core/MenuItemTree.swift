@@ -34,6 +34,7 @@ enum MenuItemTree {
 
     /// The core action of `action`, or nil for an unknown prefix.
     static func action(for action: String) -> Item.Action? {
+        if LauncherAction(action) != nil { return .url(action) }
         for entry in prefixes where action.hasPrefix(entry.prefix) {
             return entry.make(String(action.dropFirst(entry.prefix.count)))
         }
@@ -46,7 +47,7 @@ enum MenuItemTree {
             let itemPath = path + [menuItem.title]
             guard let key = SequenceKey.normalize(menuItem.key) else {
                 problems.append(Problem(path: itemPath,
-                                        message: "Invalid key \"\(menuItem.key)\". Use one character, space, return or f1…f20."))
+                                        message: "Invalid key \"\(menuItem.key)\". Use one character, space, return, tab, f1…f24 or another supported named key."))
                 continue
             }
             let nodeAction: Item.Action

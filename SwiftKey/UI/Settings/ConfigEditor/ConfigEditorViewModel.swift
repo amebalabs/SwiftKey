@@ -5,6 +5,8 @@ import SwiftKeyCore
 import Yams
 
 class ConfigEditorViewModel: ObservableObject {
+    @Published var reviewingLegacyMenu = false
+    @Published var showsList = false
     @Published var menuItems: [MenuItem] = []
     @Published var selectedItem: MenuItem?
     @Published var selectedItemPath: IndexPath?
@@ -39,6 +41,12 @@ class ConfigEditorViewModel: ObservableObject {
     init(configManager: ConfigManager, approvalGate: ApprovalGate? = nil) {
         self.configManager = configManager
         self.approvalGate = approvalGate
+        // Refresh diagnostics when another Settings page changes a layout or shortcut.
+        // Keep the current draft, selection and undo stack intact.
+        configManager.$launcherConfig.removeDuplicates().dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.validateAll() }
+            .store(in: &cancellables)
     }
     
     func loadConfiguration() {
@@ -56,7 +64,9 @@ class ConfigEditorViewModel: ObservableObject {
                     }
                 },
                 receiveValue: { [weak self] items in
+                    self?.undoManager.removeAllActions()
                     self?.menuItems = items
+                    self?.selectItem(id: nil)
                     self?.originalItems = items
                     self?.hasUnsavedChanges = false
                     self?.validateAll()
@@ -67,6 +77,8 @@ class ConfigEditorViewModel: ObservableObject {
     
     func saveConfiguration() {
         guard hasUnsavedChanges else { return }
+        validateAll()
+        guard !validationErrors.values.joined().contains(where: { $0.severity == .error }) else { return }
         
         isLoading = true
         errorMessage = nil
@@ -75,7 +87,7 @@ class ConfigEditorViewModel: ObservableObject {
         let currentSelectedId = selectedItem?.id
         let currentSelectedPath = selectedItemPath
         
-        configManager.saveConfiguration(menuItems)
+        configManager.saveConfiguration(menuItems, replacing: originalItems)
             .receive(on: DispatchQueue.main)
             .sink(
                 receiveCompletion: { [weak self] completion in
@@ -121,6 +133,7 @@ class ConfigEditorViewModel: ObservableObject {
 
     func discardChanges() {
         typedCommands = [:]
+        undoManager.removeAllActions()
         menuItems = originalItems
         hasUnsavedChanges = false
         selectedItem = nil
@@ -153,7 +166,7 @@ class ConfigEditorViewModel: ObservableObject {
         }
         
         hasUnsavedChanges = true
-        selectedItem = newItem
+        selectItem(id: newItem.id)
         validateAll()
     }
     
@@ -209,19 +222,35 @@ class ConfigEditorViewModel: ObservableObject {
         
         if let item = removeMenuItem(at: source) {
             insertMenuItem(item, at: destination)
+            selectItem(id: item.id)
             hasUnsavedChanges = true
             validateAll()
         }
     }
     
+    func selectItem(id: UUID?) {
+        selectedItem = id.flatMap { findMenuItem(with: $0, in: menuItems) }
+        selectedItemPath = selectedItem.flatMap(findIndexPath)
+    }
+
+    func applySequenceEdit(_ items: [MenuItem], selecting id: UUID?) {
+        guard menuItems != items else { return }
+        registerUndo()
+        menuItems = items
+        selectItem(id: id)
+        hasUnsavedChanges = true
+        validateAll()
+    }
+
     // MARK: - Validation
+
     
     func validateAll() {
         validationErrors.removeAll()
         validateMenuItems(menuItems, parentPath: [])
         // Global hotkeys must be unique across the whole menu and differ from the main hotkey.
         let mainHotkey = Hotkey(string: AppPaths.defaults.string(forKey: SettingsStore.mainHotkeyKey) ?? "")
-        for (id, message) in HotkeyRules.conflicts(in: menuItems, mainHotkey: mainHotkey) {
+        for (id, message) in HotkeyRules.conflicts(in: menuItems, mainHotkey: mainHotkey, assignments: HotkeyAssignments(configManager.launcherConfig)) {
             validationErrors[id, default: []].append(ValidationError(field: "hotkey", message: message, severity: .error))
         }
     }
@@ -241,10 +270,10 @@ class ConfigEditorViewModel: ObservableObject {
                 errors.append(ValidationError(field: "key", message: "Key is required", severity: .error))
             } else if SequenceKey.normalize(item.key) == nil {
                 errors.append(ValidationError(field: "key", message: ConfigValidator.invalidKeyMessage, severity: .error))
-            } else if seenKeys.contains(item.key) {
+            } else if seenKeys.contains(SequenceKey.normalize(item.key) ?? item.key) {
                 errors.append(ValidationError(field: "key", message: "Duplicate key at this level", severity: .error))
             } else {
-                seenKeys.insert(item.key)
+                seenKeys.insert(SequenceKey.normalize(item.key) ?? item.key)
             }
             
             // Title validation
@@ -310,7 +339,14 @@ class ConfigEditorViewModel: ObservableObject {
     private func validateAction(_ action: String) -> [ValidationError] {
         var errors: [ValidationError] = []
         
-        if action.hasPrefix("launch://") {
+        if ["panel://", "window://", "layout://"].contains(where: { action.hasPrefix($0) }) {
+            if case .layout(let name) = LauncherAction(action),
+               configManager.launcherConfig.windowManagement.layout(named: name) == nil {
+                errors.append(ValidationError(field: "action", message: WindowLayoutRules.Problem.notFound(name).description, severity: .error))
+            } else if LauncherAction(action) == nil {
+                errors.append(ValidationError(field: "action", message: "Choose a valid launcher action", severity: .error))
+            }
+        } else if action.hasPrefix("launch://") {
             let target = LaunchTarget(String(action.dropFirst("launch://".count)))
             if target.resolve() == nil {
                 errors.append(ValidationError(field: "action", message: "Application not found", severity: .error))
@@ -387,8 +423,11 @@ class ConfigEditorViewModel: ObservableObject {
     
     private func registerUndo() {
         let currentItems = menuItems
+        let selection = selectedItem?.id
         undoManager.registerUndo(withTarget: self) { target in
+            target.registerUndo()
             target.menuItems = currentItems
+            target.selectItem(id: selection)
             target.hasUnsavedChanges = true
             target.validateAll()
         }
