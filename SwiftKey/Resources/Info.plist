@@ -17,6 +17,15 @@
 	</array>
 	<key>LSMinimumSystemVersion</key>
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+	<key>NSAppleEventsUsageDescription</key>
+    <string>SwiftKey uses Automation for micro-apps you run, including Finder selections, browser tabs and reminders.</string>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>My Schedule shows upcoming events and availability and opens recognized meeting links.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Chatta connects to the model server you choose on your local network.</string>
+    <key>NSAppTransportSecurity</key>
+    <dict><key>NSAllowsLocalNetworking</key><true/></dict>
+
 	<key>SUPublicEDKey</key>
 	<string>c1vnuzkyrl2y6GNfNk/N91wC0S2w0PYxfbBonj+QrT0=</string>
 	<key>SUEnableAutomaticChecks</key>

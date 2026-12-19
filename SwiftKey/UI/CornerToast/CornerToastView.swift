@@ -20,6 +20,8 @@ struct ToastMenuItemView: View {
                     RoundedRectangle(cornerRadius: 4)
                         .fill(Color.white.opacity(0.1))
                 )
+            KeyHintView(key: item.key, size: 9)
+                .foregroundColor(.white.opacity(0.5))
             
             if item.icon != nil {
                 // SF Symbol
@@ -65,11 +67,17 @@ struct ToastMenuItemView: View {
 /// Shows the navigation breadcrumbs and a close button.
 struct ToastHeaderView: View {
     let breadcrumbs: [String]
+    var hint: String? = nil
     let onClose: () -> Void
     
     var body: some View {
         HStack {
-            if !breadcrumbs.isEmpty {
+            if let hint {
+                Text(hint)
+                    .font(.caption)
+                    .foregroundColor(.white.opacity(0.8))
+                    .lineLimit(1)
+            } else if !breadcrumbs.isEmpty {
                 Text(breadcrumbs.joined(separator: " › "))
                     .font(.caption)
                     .foregroundColor(.white.opacity(0.6))
@@ -273,6 +281,7 @@ struct CornerToastView: View {
             // Header
             ToastHeaderView(
                 breadcrumbs: state.breadcrumbs,
+                hint: state.hint,
                 onClose: { toastState.isExpanded = false }
             )
             
@@ -281,6 +290,7 @@ struct CornerToastView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(Array(state.visibleMenu.enumerated()), id: \.element.id) { index, item in
                         ToastMenuItemView(item: item, index: index)
+                            .background(state.selectedID == item.id ? Color.accentColor.opacity(0.3) : .clear, in: RoundedRectangle(cornerRadius: 8))
                     }
                 }
             }
@@ -371,10 +381,6 @@ struct CornerToastView: View {
             case .none:
                 // No action taken - likely an invalid key
                 // Don't expand, just ignore
-                break
-                
-            default:
-                // For any other results, maintain current state
                 break
             }
         }

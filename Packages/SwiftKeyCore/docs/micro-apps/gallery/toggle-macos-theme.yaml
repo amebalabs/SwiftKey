@@ -1,0 +1,8 @@
+format: ting.microapp/2
+id: toggle-macos-theme
+name: Toggle macOS Theme
+description: Switch macOS between light and dark appearance.
+icon: circle.lefthalf.filled
+input: none
+command: |
+  /usr/bin/osascript -e 'tell application "System Events" to tell appearance preferences to set dark mode to not (get dark mode)'

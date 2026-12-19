@@ -1,0 +1,64 @@
+---
+format: ting.microapp/2
+name: Add Reminder
+description: Add an undated reminder to the default list in Apple Reminders.
+icon: checklist
+remember: false
+tools: [osascript]
+input: none
+params:
+  - name: title
+    type: text
+    required: true
+    prompt: Reminder title
+steps:
+  - text: |
+      ${params.title}
+
+      Continue adds this reminder to your default list in Apple Reminders.
+  - preview: text
+  - command: |
+      title=$TING_TITLE
+      tab=$(printf '\t')
+      nl='
+      '
+      while :; do
+          case $title in
+              ' '*|"$tab"*|"$nl"*) title=${title#?} ;;
+              *) break ;;
+          esac
+      done
+      while :; do
+          case $title in
+              *' '|*"$tab"|*"$nl") title=${title%?} ;;
+              *) break ;;
+          esac
+      done
+      osascript - "$title" >/dev/null <<'APPLESCRIPT' || exit $?
+      on run argv
+          set reminderTitle to item 1 of argv
+          try
+              tell application id "com.apple.reminders"
+                  -- Resolve the default list without round-tripping its ID.
+                  make new reminder at end of reminders of default list ¬
+                      with properties {name:reminderTitle}
+              end tell
+          on error errorMessage number errorNumber
+              if errorNumber is -1743 then
+                  set hint to "Allow Ting to control Reminders in " & ¬
+                      "System Settings > Privacy & Security > Automation."
+                  error hint number errorNumber
+              else if errorNumber is -1728 then
+                  set hint to "Reminders could not reach its default list. " & ¬
+                      "Choose a list outside any group in Reminders > " & ¬
+                      "Settings > Default List and try again."
+                  error hint number errorNumber
+              end if
+              error errorMessage number errorNumber
+          end try
+      end run
+      APPLESCRIPT
+      printf '%s\n' 'Reminder added to the default list.'
+output:
+  to: [panel]
+  as: text
