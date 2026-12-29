@@ -2,19 +2,17 @@
 import SwiftUI
 import XCTest
 import SwiftKeyCore
-@testable import SwiftKey
+@testable import SwiftKeyLauncher
 
 /// The parameter panel model and the remembered values with a temporary `SWIFTKEY_CONFIG`, on the
 /// example files. No panel is shown.
 @MainActor
 final class MicroAppFormFlowTests: XCTestCase {
     private var directory: URL!
-    private var paths: AppPaths!
 
     override func setUp() async throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("swiftkey-form-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        paths = AppPaths(environment: [AppPaths.environmentKey: directory.appendingPathComponent("swiftkey-test.yaml").path])
     }
 
     override func tearDown() async throws {
@@ -29,12 +27,13 @@ final class MicroAppFormFlowTests: XCTestCase {
     }
 
     private var valuesStore: MicroAppValueStore {
-        MicroAppValueStore(url: paths.url(for: "micro-values.json"))
+        let config = directory.appendingPathComponent("swiftkey-test.yaml")
+        return MicroAppValueStore(url: MicroAppValueStore.defaultURL(environment: ["SWIFTKEY_CONFIG": config.path]))
     }
 
     func testValuesFileIsNextToTheConfigOrInApplicationSupport() {
         XCTAssertEqual(valuesStore.url.path, directory.appendingPathComponent("swiftkey-test.yaml").path + ".micro-values.json")
-        XCTAssertEqual(AppPaths(environment: [:], home: URL(fileURLWithPath: "/Users/someone")).url(for: "micro-values.json").path,
+        XCTAssertEqual(MicroAppValueStore.defaultURL(environment: [:], home: URL(fileURLWithPath: "/Users/someone")).path,
                        "/Users/someone/Library/Application Support/SwiftKey/micro-values.json")
     }
 

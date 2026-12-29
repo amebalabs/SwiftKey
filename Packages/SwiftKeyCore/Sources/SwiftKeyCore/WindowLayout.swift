@@ -397,7 +397,9 @@ public enum WindowLayoutRules {
     /// Removes a layout. Its bindings stay and report `No layout named …`.
     public static func remove(_ name: String, in config: inout LauncherConfig) {
         let key = WindowLayout.key(name)
-        config.windowManagement.layouts.removeAll { WindowLayout.key($0.name) == key }
+        if let index = config.windowManagement.layouts.firstIndex(where: { WindowLayout.key($0.name) == key }) {
+            config.windowManagement.layouts.remove(at: index)
+        }
     }
 
     /// Why `hotkey` cannot restore the layout `name`: invalid, or held by a SwiftKey key, a window

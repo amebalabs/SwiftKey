@@ -2,89 +2,18 @@ import Foundation
 import os
 import SwiftKeyCore
 
-/// A micro-app waiting for approval: its whole text and what it reads, needs and sends.
-struct PendingMicroApp: Equatable {
-    var id: String
-    /// The combined hash of the file and the libraries it uses.
-    var hash: String
-    /// The micro-app's file as the person sees it, such as `~/.config/swiftkey/micro/x.yaml`.
-    var file: String
-    /// The command of a `command` file or the whole text of a `steps` file, then every library it uses.
-    var text: String
-    /// Short facts for the approval window, such as ("tools", "dig, whois").
-    var facts: [Fact]
-
-    struct Fact: Equatable, Hashable {
-        var label: String
-        var value: String
-    }
-
-    init(app: MicroApp, hash: String, file: String) {
-        id = app.id
-        self.hash = hash
-        self.file = file
-        text = app.approvalText
-        var facts = [Fact(label: "file", value: file)]
-        if !app.requiredTools.isEmpty { facts.append(Fact(label: "tools", value: app.requiredTools.joined(separator: ", "))) }
-        if !app.requiredContext.isEmpty {
-            facts.append(Fact(label: "reads", value: app.requiredContext.map(\.summary).joined(separator: ", ")))
-        }
-        if app.sendsInput { facts.append(Fact(label: "sends", value: "key presses and text to the app in front")) }
-        self.facts = facts
-    }
-}
-
-/// One piece of code waiting for approval, with what the approval window shows about it.
+/// A shell command or dynamic menu waiting for approval.
 struct PendingCode: Equatable, Identifiable {
-    enum Subject: Equatable {
-        /// A `shell://` or `dynamic://` command.
-        case command(CodeRequest)
-        /// A micro-app file with its libraries.
-        case microApp(PendingMicroApp)
-    }
-
-    var subject: Subject
-    /// The menu item's title, or the micro-app's name.
+    var request: CodeRequest
     var title: String
-    /// The menu path to the item, such as "Developer › Git".
     var path: String
-    /// Where the code came from, in words.
     var origin: String
 
-    init(request: CodeRequest, title: String, path: String, origin: String) {
-        self.init(subject: .command(request), title: title, path: path, origin: origin)
-    }
-
-    init(subject: Subject, title: String, path: String, origin: String) {
-        self.subject = subject
-        self.title = title
-        self.path = path
-        self.origin = origin
-    }
-
-    /// The command of a `shell://` or `dynamic://` item; nil for a micro-app.
-    var request: CodeRequest? {
-        if case .command(let request) = subject { return request }
-        return nil
-    }
-
-    /// The exact text the person approves.
-    var text: String {
-        switch subject {
-        case .command(let request): request.content
-        case .microApp(let app): app.text
-        }
-    }
-
-    var id: String {
-        switch subject {
-        case .command(let request): request.kind.rawValue + ":" + request.hash
-        case .microApp(let app): "micro:" + app.id + ":" + app.hash
-        }
-    }
+    var text: String { request.content }
+    var id: String { request.kind.rawValue + ":" + request.hash }
 }
 
-/// Starts micro-apps. The flow asks `ApprovalGate.authorizeMicroApp` before anything runs.
+/// The launcher verifies the micro-app and its libraries in its own flow before running it.
 @MainActor
 protocol MicroAppRunning: AnyObject {
     /// Starts the micro-app `id` and returns when its flow has ended.
@@ -107,10 +36,7 @@ enum MicroAppOutcome: Equatable {
 /// Asks the person to approve commands.
 @MainActor
 protocol ApprovalPrompt: Sendable {
-    /// True when the person approved every command in `pending`. With `returnsFocus` false an
-    /// approval leaves the keyboard with SwiftKey, whose next panel needs it; a decline always
-    /// gives it back to the app the person worked in.
-    func ask(_ pending: [PendingCode], returnsFocus: Bool) async -> Bool
+    func ask(_ pending: [PendingCode]) async -> Bool
 }
 
 /// The one way SwiftKey runs code from the config. A `shell://` or `dynamic://` command runs only
@@ -163,36 +89,12 @@ final class ApprovalGate: ObservableObject {
     func authorize(_ items: [MenuItem], path: [String]) async -> Bool {
         let pending = pendingCode(for: items, path: path)
         guard !pending.isEmpty else { return true }
-        guard await prompt.ask(pending, returnsFocus: true) else {
+        guard await prompt.ask(pending) else {
             logger.info("Command approval declined for \(pending.count) command(s)")
             return false
         }
         do {
-            try store.approve(pending.compactMap(\.request))
-        } catch {
-            logger.error("Cannot save approvals to \(self.store.url.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
-            notifyUser(title: "Approval not saved",
-                       message: "SwiftKey will ask again next time: \(error.localizedDescription)")
-        }
-        return true
-    }
-
-    /// True when the micro-app may run: this exact file and its libraries were approved before,
-    /// or the person approves them now.
-    @MainActor
-    func authorizeMicroApp(_ app: MicroApp, hash: String, file: String, path: [String]) async -> Bool {
-        guard !store.isMicroApproved(id: app.id, hash: hash) else { return true }
-        let pending = PendingCode(subject: .microApp(PendingMicroApp(app: app, hash: hash, file: file)),
-                                  title: app.shownName, path: path.joined(separator: " › "),
-                                  origin: "the micro-app file \(file)")
-        // The micro-app's own panel takes the keyboard next: focus going back to the app now
-        // would close it at once.
-        guard await prompt.ask([pending], returnsFocus: false) else {
-            logger.info("Micro-app approval declined for \(app.id, privacy: .public)")
-            return false
-        }
-        do {
-            try store.approveMicro(id: app.id, hash: hash)
+            try store.approve(pending.map(\.request))
         } catch {
             logger.error("Cannot save approvals to \(self.store.url.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
             notifyUser(title: "Approval not saved",

@@ -80,7 +80,11 @@ struct MenuSequence: Identifiable {
             return
         }
         for i in items.indices where items[i].submenu != nil {
+            let count = items[i].submenu!.count
             remove(id, from: &items[i].submenu!)
+            if count > 0, items[i].submenu!.isEmpty, items[i].batch == true {
+                items[i].batch = nil
+            }
         }
     }
 

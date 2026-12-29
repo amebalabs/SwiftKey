@@ -2,6 +2,7 @@ import Carbon
 import SwiftKeyCore
 import XCTest
 @testable import SwiftKey
+@testable import SwiftKeyLauncher
 
 final class LegacyHotkeyMigrationTests: XCTestCase {
     private var folder: URL!
@@ -70,6 +71,7 @@ final class LegacyHotkeyMigrationTests: XCTestCase {
 
 final class HotkeyRulesTests: XCTestCase {
     func testValidHotkeys() {
+        XCTAssertEqual(Hotkey(string: "cmd+\""), Hotkey(string: "cmd+'"))
         for text in ["cmd+shift+a", "ctrl+alt+p", "cmd+f12", "shift+space", "f13", "home", "option+command+k"] {
             XCTAssertNil(HotkeyRules.problem(text), text)
         }
@@ -114,49 +116,57 @@ final class HotkeyServiceTests: XCTestCase {
 
     func testRegistersRefusesDuplicatesPausesAndResumes() {
         let service = HotkeyService()
+        defer { service.apply(nil) }
+        let url = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel(presentsWindows: false, store: ConfigStore(url: url), hotkeys: service)
         var released: [HotkeyService.Slot] = []
         service.onRelease = { released.append($0) }
-        defer {
-            service.activate(nil, for: .main)
-            service.activate(nil, for: .launcha)
-        }
-
-        service.activate(unusual, for: .main)
-        XCTAssertEqual(service.status(.main), .active)
+        var config = LauncherConfig()
+        config.leader = unusual
+        model.apply(config)
+        XCTAssertEqual(service.status(.leader), .active)
 
         service.activate(unusual, for: .launcha)
-        XCTAssertEqual(service.status(.launcha), .failed("⌃⌥⇧⌘F17 is already used for the SwiftKey hotkey."))
+        XCTAssertEqual(service.status(.launcha), .failed("⌃⌥⇧⌘F17 is already used for the leader."))
 
-        service.pause()
-        XCTAssertEqual(service.status(.main), .inactive)
-        XCTAssertEqual(released, [.main])
-        service.resume()
-        XCTAssertEqual(service.status(.main), .active)
+        service.receive(.leader, pressed: true)
+        model.isPaused = true
+        XCTAssertEqual(service.status(.leader), .inactive)
+        XCTAssertEqual(released, [.leader])
+        model.isPaused = false
+        XCTAssertEqual(service.status(.leader), .active)
+        XCTAssertEqual(service.hotkey(.leader), unusual)
 
-        service.activate(nil, for: .main)
-        XCTAssertEqual(service.status(.main), .inactive)
-        XCTAssertNil(service.hotkey(.main))
+        service.activate(nil, for: .leader)
+        XCTAssertEqual(service.status(.leader), .inactive)
+        XCTAssertNil(service.hotkey(.leader))
     }
 
     func testAModifierAloneFails() {
         let service = HotkeyService()
-        defer { service.activate(nil, for: .main) }
-        service.activate(.modifierTap(.rightOption), for: .main)
-        guard case .failed(let reason) = service.status(.main) else { return XCTFail("expected a failure") }
+        defer { service.activate(nil, for: .leader) }
+        service.activate(.modifierTap(.rightOption), for: .leader)
+        guard case .failed(let reason) = service.status(.leader) else { return XCTFail("expected a failure") }
         XCTAssertTrue(reason.contains("not a modifier"))
     }
 
     func testItemSlotsAreRemovedWhenTheirItemIsGone() {
         let service = HotkeyService()
-        defer { service.deactivateItems(except: []) }
-        let kept = UUID(), gone = UUID()
-        service.activate(unusual, for: .item(kept))
-        service.activate(otherUnusual, for: .item(gone))
-        service.deactivateItems(except: [kept])
-        XCTAssertEqual(service.status(.item(kept)), .active)
-        XCTAssertNil(service.hotkey(.item(gone)))
-        service.deactivateItems(except: [])
-        XCTAssertTrue(service.slots.isEmpty)
+        defer { service.apply(nil) }
+        let assignments = HotkeyAssignments(LauncherConfig())
+        service.apply(assignments, menu: [unusual, otherUnusual])
+        XCTAssertEqual(service.status(.menu(0)), .active)
+        XCTAssertEqual(service.status(.menu(1)), .active)
+        service.apply(assignments, menu: [unusual])
+        XCTAssertEqual(service.status(.menu(0)), .active)
+        XCTAssertEqual(service.hotkey(.menu(0)), unusual)
+        XCTAssertNil(service.hotkey(.menu(1)))
+        XCTAssertEqual(service.status(.menu(1)), .inactive)
+        service.apply(assignments, menu: [])
+        for index in 0...1 {
+            XCTAssertNil(service.hotkey(.menu(index)))
+            XCTAssertEqual(service.status(.menu(index)), .inactive)
+        }
     }
 }
 

@@ -1,6 +1,7 @@
 import SwiftKeyCore
 import XCTest
 @testable import SwiftKey
+@testable import SwiftKeyLauncher
 
 /// Thread-safe record of file searches.
 private final class Calls: @unchecked Sendable {
@@ -34,8 +35,30 @@ final class LaunchaModelTests: XCTestCase {
         return url
     }
 
+    private final class Opener: LaunchaOpening {
+        var outcome: LaunchOutcome = .opened
+        var apps: [(url: URL, name: String)] = []
+        var revealed: [URL] = []
+
+        func openApp(at url: URL, name: String) async -> LaunchOutcome {
+            apps.append((url, name))
+            return outcome
+        }
+
+        func openFile(_ url: URL, name: String) async -> LaunchOutcome {
+            XCTFail("Unexpected file open: \(url)")
+            return .failed
+        }
+
+        func reveal(_ url: URL) -> LaunchOutcome {
+            revealed.append(url)
+            return .revealed
+        }
+    }
+
     private struct Fixture {
         var model: LaunchaModel
+        var opener: Opener
         var calls: Calls
         var history: URL
         var consent: URL
@@ -56,8 +79,10 @@ final class LaunchaModelTests: XCTestCase {
         let home = root!
         let historyURL = root.appendingPathComponent("history.json")
         let consentURL = root.appendingPathComponent("consent.json")
-        let model = LaunchaModel(historyStore: LaunchaHistoryStore(url: historyURL),
-                                 consent: LaunchaConsentStore(url: consentURL), home: home) { [weak self] policy in
+        let opener = Opener()
+        let model = LaunchaModel(opener: opener, historyStore: LaunchaHistoryStore(url: historyURL),
+                                 consent: LaunchaConsentStore(url: consentURL), home: home,
+                                 makeServices: { [weak self] policy in
             self?.policies.append(policy)
             let desktop = home.appendingPathComponent("Desktop")
             return LaunchaModel.Services(
@@ -68,8 +93,8 @@ final class LaunchaModelTests: XCTestCase {
                     let names = try FileManager.default.contentsOfDirectory(atPath: projects.path).sorted()
                     return names.filter { $0.localizedCaseInsensitiveContains(query) }.map { projects.appendingPathComponent($0) }
                 })
-        }
-        return Fixture(model: model, calls: calls, history: historyURL, consent: consentURL)
+        }, requestFolderAccess: { _ in })
+        return Fixture(model: model, opener: opener, calls: calls, history: historyURL, consent: consentURL)
     }
 
     private func wait(_ message: String = "condition", timeout: Duration = .seconds(3),
@@ -82,14 +107,16 @@ final class LaunchaModelTests: XCTestCase {
         }
     }
 
-    func testEmptyQueryRanksAppsAndSpotlightOnlyWithoutMatches() async throws {
+    func testEmptyQueryRanksAppsAndLongQueriesSearchFilesAlongsideApps() async throws {
         let apps = root.appendingPathComponent("Applications")
         try FileManager.default.createDirectory(at: apps, withIntermediateDirectories: true)
         let alpha = try app("Alpha", id: "com.ameba.test.Alpha", in: apps)
         _ = try app("Beta", id: "com.ameba.test.beta", in: apps)
         let fixture = try makeModel()
         let note = root.appendingPathComponent("Projects/zeta-note.txt")
+        let alphaNote = root.appendingPathComponent("Projects/alpha-note.txt")
         try Data().write(to: note)
+        try Data().write(to: alphaNote)
         let model = fixture.model
 
         // History decides the order: Beta was launched, so it comes first.
@@ -97,22 +124,28 @@ final class LaunchaModelTests: XCTestCase {
         model.open()
         try await wait("index") { model.hasIndex && model.rows.count == 2 }
         XCTAssertEqual(model.rows.map(\.name), ["Beta", "Alpha"])
-        XCTAssertEqual(model.rows.last?.url.path, alpha.path)
+        XCTAssertEqual(model.rows.last?.url?.path, alpha.path)
         XCTAssertTrue(fixture.calls.all.isEmpty)
 
-        model.query = "alp"
+        model.query = "al"
         XCTAssertEqual(model.rows.map(\.name), ["Alpha"])
-        XCTAssertTrue(fixture.calls.all.isEmpty, "Spotlight must not run while an app matches")
+        XCTAssertEqual(model.spotlight.status, .idle)
+        XCTAssertTrue(fixture.calls.all.isEmpty, "Short app matches should not search files")
+
+        model.query = "alp"
+        try await wait("files beside apps") { model.spotlight.status == .results }
+        XCTAssertEqual(model.rows.map { $0.url?.path }, [alpha.path, alphaNote.path])
+        XCTAssertEqual(model.selection, 0)
 
         model.query = "zeta"
         XCTAssertTrue(model.rows.isEmpty)
-        try await wait("files") { model.rows.first?.kind == .file }
-        XCTAssertEqual(fixture.calls.all, ["zeta"])
-        XCTAssertEqual(model.rows.map(\.url.path), [note.path])
+        try await wait("files") { model.spotlight.status == .results }
+        XCTAssertEqual(fixture.calls.all, ["alp", "zeta"])
+        XCTAssertEqual(model.rows.map(\.kind), [.file(note)])
         XCTAssertEqual(model.rows.first?.detail, "~/Projects")
         XCTAssertTrue(model.showsConsentNotice, "Protected folders were skipped; the search is not complete")
 
-        // An app match cancels the file search and hides its results.
+        // A short app match cancels the file search and hides its results.
         model.query = "be"
         XCTAssertEqual(model.rows.map(\.name), ["Beta"])
         XCTAssertEqual(model.spotlight.status, .idle)
@@ -124,13 +157,20 @@ final class LaunchaModelTests: XCTestCase {
         let model = fixture.model
         model.open()
         try await wait("index") { model.hasIndex }
-        XCTAssertEqual(model.statusMessage, .info("No menu items or apps found."))
+        XCTAssertEqual(model.statusMessage, .info("No apps found."))
         model.query = "nothing"
         try await wait("empty search") { model.spotlight.status == .empty }
-        XCTAssertEqual(model.statusMessage, .info("Nothing matches “nothing”."))
+        XCTAssertEqual(model.statusMessage, .info("No apps or files match “nothing”."))
         XCTAssertEqual(Set(model.spotlight.issues.map(\.kind)), [.needsConsent])
         XCTAssertTrue(model.showsConsentNotice)
         XCTAssertNil(model.incompleteMessage)
+
+        try FileManager.default.removeItem(at: root.appendingPathComponent("Projects"))
+        model.query = "missing"
+        try await wait("failed search") { model.spotlight.status != .searching }
+        guard case .error(let message) = model.spotlight.status else { return XCTFail("Expected a search failure") }
+        XCTAssertEqual(model.statusMessage, .problem("File search failed: \(message)"))
+        XCTAssertNotNil(model.incompleteMessage)
         model.close()
     }
 
@@ -142,6 +182,7 @@ final class LaunchaModelTests: XCTestCase {
         try await wait("index") { model.hasIndex }
         model.query = "late"
         XCTAssertEqual(model.spotlight.status, .searching)
+        try await wait("search started") { fixture.calls.all == ["late"] }
         model.close()
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertTrue(model.rows.isEmpty)
@@ -166,26 +207,31 @@ final class LaunchaModelTests: XCTestCase {
 
         model.open()
         try await wait("index") { model.rows.count == 1 }
-        guard case let .openApp(url, name, candidateID)? = model.activateSelection() else { return XCTFail("Expected an app") }
-        XCTAssertEqual(url.path, tool.path)
-        XCTAssertEqual(name, "Tool")
-        // Same identity as the menu would use for the app: app: + lower-case bundle ID.
-        XCTAssertEqual(candidateID, "app:com.ameba.test.tool")
+        let id = "app:com.ameba.test.tool"
+        XCTAssertEqual(model.selectedRow?.id, id, "History uses the lower-case bundle ID")
+        let opened = await model.activateSelection()
+        XCTAssertEqual(opened, .opened)
+        XCTAssertEqual(fixture.opener.apps.map { $0.url.path }, [tool.path])
+        XCTAssertEqual(fixture.opener.apps.first?.name, "Tool")
         XCTAssertFalse(model.isOpen)
         XCTAssertEqual(closeRequests, 1)
 
-        await model.record(.opened, id: "app:com.ameba.test.tool")
-        await model.record(.failed, id: "app:com.ameba.test.tool")
-        await model.record(.revealed, id: "app:com.ameba.test.tool")
-        await model.record(.activated, id: "app:com.ameba.test.tool")
-        let saved = try LaunchHistory.decode(Data(contentsOf: fixture.history))
-        XCTAssertEqual(saved.entries["app:com.ameba.test.tool"]?.events.count, 2, "Failed opens and reveals are not counted")
-
+        for outcome in [LaunchOutcome.failed, .activated] {
+            model.open()
+            fixture.opener.outcome = outcome
+            let result = await model.activateSelection()
+            XCTAssertEqual(result, outcome)
+        }
         model.open()
-        try await wait("index") { model.rows.count == 1 }
-        guard case let .reveal(revealed)? = model.activateSelection(reveal: true) else { return XCTFail("Expected a reveal") }
-        XCTAssertEqual(revealed.path, tool.path)
-        XCTAssertNil(model.activateSelection(), "Nothing happens while closed")
+        let reveal = await model.activateSelection(reveal: true)
+        XCTAssertEqual(reveal, .revealed)
+        XCTAssertEqual(fixture.opener.revealed.map(\.path), [tool.path])
+        let closed = await model.activateSelection()
+        XCTAssertNil(closed, "Nothing happens while closed")
+        XCTAssertEqual(closeRequests, 4)
+        XCTAssertEqual(fixture.opener.apps.count, 3)
+        let saved = try LaunchHistory.decode(Data(contentsOf: fixture.history))
+        XCTAssertEqual(saved.entries[id]?.events.count, 2, "Failed opens and reveals are not counted")
     }
 
     func testSelectionMovesWithinBounds() async throws {
@@ -233,15 +279,44 @@ final class LaunchaModelTests: XCTestCase {
         model.close()
     }
 
+    func testSpotlightKeepsFileLayoutSwapAcrossConsentChanges() async throws {
+        let fixture = try makeModel()
+        let note = root.appendingPathComponent("Projects/Albom.pdf")
+        try Data().write(to: note)
+        let model = fixture.model
+        model.fileLayoutSwap = true
+        model.open()
+        defer { model.close() }
+        try await wait("index") { model.hasIndex }
+
+        // Narrow a complete search on the other layout. The Spotlight service itself
+        // must recognize the same keys, not just the model's pending-results filter.
+        for policy in [ProtectedFolderPolicy.needsConsent, .allowed, .needsConsent] {
+            model.query = ""
+            if policy == .allowed { model.allowProtectedFolders() } else { model.revokeProtectedFolders() }
+            model.query = "alb"
+            try await wait("broad search") { model.spotlight.status == .results }
+            model.query = "фдищь" // albom
+            try await wait("layout search") { model.spotlight.status != .searching }
+            XCTAssertEqual(model.spotlight.files.map(\.url), [note], "Layout swap under \(policy)")
+            XCTAssertEqual(model.rows.map(\.kind), [.file(note)])
+        }
+        XCTAssertEqual(policies, [.needsConsent, .allowed, .needsConsent])
+        XCTAssertEqual(fixture.calls.all, ["alb", "alb", "alb"])
+    }
+
     func testConsentStoreIsolationAndFailClosed() throws {
         let config = root.appendingPathComponent("swiftkey-test.yaml")
-        let isolated = AppPaths(environment: ["SWIFTKEY_CONFIG": config.path], home: root)
-        XCTAssertEqual(isolated.url(for: "launcha-consent.json").path, config.path + ".launcha-consent.json")
-        XCTAssertNotEqual(isolated.url(for: "launcha-consent.json"), isolated.url(for: "launcha-history.json"))
-        XCTAssertEqual(AppPaths(environment: [:], home: root).url(for: "launcha-consent.json").path,
+        let environment = ["SWIFTKEY_CONFIG": config.path]
+        let isolated = LaunchaConsentStore.defaultURL(environment: environment, home: root)
+        XCTAssertEqual(isolated.path, config.path + ".launcha-consent.json")
+        XCTAssertEqual(isolated, AppPaths(environment: environment, home: root).url(for: "launcha-consent.json"))
+        XCTAssertNotEqual(isolated, LaunchaHistoryStore.defaultURL(environment: environment, home: root))
+        XCTAssertEqual(LaunchaConsentStore.defaultURL(environment: [:], home: root).path,
                        root.appendingPathComponent("Library/Application Support/SwiftKey/launcha-consent.json").path)
-        // The running tests use the scheme's override, never the real choice.
-        XCTAssertEqual(LaunchaConsentStore().url, AppPaths.current.url(for: "launcha-consent.json"))
+        let override = try XCTUnwrap(AppPaths.current.configOverride)
+        XCTAssertEqual(LaunchaConsentStore.defaultURL(environment: ["SWIFTKEY_CONFIG": override.path]),
+                       AppPaths.current.url(for: "launcha-consent.json"))
 
         let fresh = LaunchaConsentStore(url: root.appendingPathComponent("missing.json"))
         XCTAssertEqual(fresh.policy, .needsConsent)
@@ -265,7 +340,8 @@ final class LaunchaModelTests: XCTestCase {
         try FileManager.default.createDirectory(at: apps, withIntermediateDirectories: true)
         _ = try app("Safari", id: "com.apple.Safari", in: apps)
         let fixture = try makeModel()
-        try Data().write(to: root.appendingPathComponent("Projects/git-notes.txt"))
+        let note = root.appendingPathComponent("Projects/git-notes.txt")
+        try Data().write(to: note)
         let model = fixture.model
         let config = root.appendingPathComponent("config.yaml")
         let menu: [MenuItem] = [
@@ -276,35 +352,68 @@ final class LaunchaModelTests: XCTestCase {
             ]),
             MenuItem(key: "h", title: "Hidden Tool", action: "shell://true", hidden: true),
         ]
-        model.setMenu(LaunchaMenuCandidate.from(MenuItemTree.build(menu).items), configFile: config)
+        var paths: [[String]] = []
+        model.runMenu = { paths.append($0) }
+        model.setMenu(MenuItemTree.build(menu).items, url: config)
         model.open()
         try await wait("index") { model.hasIndex }
         XCTAssertEqual(Set(model.rows.map(\.name)), ["Developer", "Git", "Git Status", "Safari"])
 
+        model.query = "gi"
+        XCTAssertEqual(model.spotlight.status, .idle)
+        XCTAssertTrue(fixture.calls.all.isEmpty, "Short menu matches keep file search off")
+        model.query = "git"
+        try await wait("file below menu items") { model.spotlight.status == .results }
+        XCTAssertEqual(model.rows.last?.kind, .file(note))
         model.query = "git status"
         XCTAssertEqual(model.rows.map(\.name), ["Git Status"])
         XCTAssertEqual(model.rows.first?.detail, "Developer › Git")
-        XCTAssertTrue(fixture.calls.all.isEmpty, "A menu match keeps the file search off")
-        XCTAssertEqual(model.activateSelection(), .runMenu(path: ["d", "g", "s"], candidateID: "menu:d g s"))
+        XCTAssertEqual(model.selectedRow?.id, "menu:d g s")
+        await model.activateSelection()
+        XCTAssertEqual(paths, [["d", "g", "s"]])
+        XCTAssertFalse(model.isOpen)
+        let history = await model.historyStore.load().history
+        XCTAssertTrue(history.entries.isEmpty, "The host records a menu action only once it succeeds")
 
         // ⌘↩ on a menu item shows its config file.
         model.open()
         model.query = "git status"
-        XCTAssertEqual(model.activateSelection(reveal: true), .reveal(config))
+        let reveal = await model.activateSelection(reveal: true)
+        XCTAssertEqual(reveal, .revealed)
+        XCTAssertEqual(fixture.opener.revealed, [config])
+        XCTAssertEqual(paths, [["d", "g", "s"]])
 
         // A group opens the menu there.
         model.open()
         model.query = "developer"
-        guard case .menu(_, let path, let kind, _) = model.rows.first?.kind else { return XCTFail("Expected a menu row") }
-        XCTAssertEqual(path, ["d"])
-        XCTAssertEqual(kind, .group)
+        guard case .menu(let item, _) = model.rows.first?.kind else { return XCTFail("Expected a menu row") }
+        XCTAssertEqual(item.path, ["d"])
+        XCTAssertEqual(item.kind, .group)
+        await model.activateSelection()
+        XCTAssertEqual(paths, [["d", "g", "s"], ["d"]])
 
         // History counts menu items by their path, like apps.
         await model.record(.opened, id: "menu:d g s")
-        model.close()
         model.open()
         try await wait("ranked") { model.rows.first?.name == "Git Status" }
         model.close()
+    }
+
+    func testDateDifferenceTakesPrecedenceOverSubtraction() async throws {
+        let model = try makeModel().model
+        var copied: [String] = []
+        model.onCopyValue = { copied.append($0) }
+        model.open()
+        model.query = "2026-01-15 - 2026-01-01"
+        XCTAssertEqual(model.selectedRow?.kind, .calculation(value: "14 days"))
+        XCTAssertEqual(model.selectedRow?.name, "14 days")
+        XCTAssertEqual(model.selectedRow?.detail, "2 weeks")
+        model.converter = false
+        XCTAssertEqual(model.selectedRow?.kind, .calculation(value: "-18"))
+        model.converter = true
+        await model.activateSelection()
+        XCTAssertEqual(copied, ["14 days"])
+        XCTAssertFalse(model.isOpen)
     }
 
     func testACalculationComesFirstAndReturnCopiesIt() async throws {
@@ -312,8 +421,11 @@ final class LaunchaModelTests: XCTestCase {
         try FileManager.default.createDirectory(at: apps, withIntermediateDirectories: true)
         _ = try app("Calc 2", id: "com.ameba.test.calc2", in: apps)
         let fixture = try makeModel()
-        try Data().write(to: root.appendingPathComponent("Projects/2+2 notes.txt"))
+        let note = root.appendingPathComponent("Projects/2+2 notes.txt")
+        try Data().write(to: note)
         let model = fixture.model
+        var copied: [String] = []
+        model.onCopyValue = { copied.append($0) }
         var closed = 0
         model.onRequestClose = { closed += 1 }
         model.open()
@@ -324,7 +436,7 @@ final class LaunchaModelTests: XCTestCase {
         XCTAssertEqual(model.rows.first?.kind, .calculation(value: "4"))
         XCTAssertEqual(model.rows.first?.name, "4")
         try await wait("files") { model.rows.count == 2 }
-        XCTAssertEqual(model.rows.map(\.kind), [.calculation(value: "4"), .file])
+        XCTAssertEqual(model.rows.map(\.kind), [.calculation(value: "4"), .file(note)])
         XCTAssertEqual(model.selection, 0)
 
         // An app whose name matches the digits comes after the value.
@@ -339,13 +451,21 @@ final class LaunchaModelTests: XCTestCase {
 
         // Return copies the value and closes.
         model.query = "1,5 × 4"
-        XCTAssertEqual(model.activateSelection(), .copy("6"))
+        await model.activateSelection()
+        XCTAssertEqual(copied, ["6"])
         XCTAssertEqual(closed, 1)
 
-        // Command-Return copies too: a value has nothing to reveal.
+        // A value has nothing to reveal. Command-Return leaves it selected without copying.
         model.open()
         model.query = "10/4"
-        XCTAssertEqual(model.activateSelection(reveal: true), .copy("2.5"))
+        await model.activateSelection(reveal: true)
+        XCTAssertTrue(model.isOpen)
+        XCTAssertEqual(model.selectedRow?.kind, .calculation(value: "2.5"))
+        XCTAssertEqual(copied, ["6"])
+        XCTAssertTrue(fixture.opener.revealed.isEmpty)
+        await model.activateSelection()
+        XCTAssertEqual(copied, ["6", "2.5"])
+        XCTAssertEqual(closed, 2)
 
         // Turned off in Settings: no value, at once.
         model.open()

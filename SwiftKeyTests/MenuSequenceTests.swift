@@ -30,6 +30,15 @@ final class MenuSequenceTests: XCTestCase {
         XCTAssertEqual(editor.menuItems.first?.submenu?.first?.action, "layout://Work")
     }
 
+    func testMovingLastChildOutOfBatchLeavesAnEditableGroup() throws {
+        let action = MenuItem(key: "x", title: "Action", action: "shell://date")
+        let group = MenuItem(key: "g", title: "Group", batch: true, submenu: [action])
+        let moved = try MenuSequence.placing(action, at: ["x"], in: [group], moving: true)
+        XCTAssertEqual(moved.first?.submenu, [])
+        XCTAssertNil(moved.first?.batch)
+        XCTAssertEqual(moved.last?.id, action.id)
+    }
+
     func testRecordFullPathPreservesItemAndGroupMetadata() throws {
         let group = MenuItem(key: "d", title: "Developer", sticky: true, submenu: [])
         let tree = try MenuSequence.placing(original, at: ["d", "Space", "X"], in: [group, original], moving: true)

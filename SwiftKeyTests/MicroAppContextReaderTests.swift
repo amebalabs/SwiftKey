@@ -1,6 +1,6 @@
 import SwiftKeyCore
 import XCTest
-@testable import SwiftKey
+@testable import SwiftKeyLauncher
 
 /// The real context reader for sources that need no permission: it runs no script and reads
 /// no other app.

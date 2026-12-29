@@ -21,6 +21,14 @@ final class RunScriptTests: XCTestCase {
         }
     }
 
+    func testShellExitDoesNotWaitForBackgroundJobToClosePipes() {
+        bounded(3) {
+            let result = try? await runScript(to: "sleep 6 & echo done; echo notice >&2")
+            XCTAssertEqual(result?.out, "done\n")
+            XCTAssertEqual(result?.err, "notice\n")
+        }
+    }
+
     func testOutputLargerThanAPipeBufferDoesNotBlock() {
         bounded {
             let result = try? await runScript(to: "'head -c 200000 /dev/zero | tr \\\\0 a'")

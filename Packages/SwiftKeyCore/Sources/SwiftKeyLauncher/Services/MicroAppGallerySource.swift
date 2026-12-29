@@ -2,7 +2,7 @@ import BobukCore
 import Foundation
 import SwiftKeyCore
 
-/// Only the official GitHub gallery is fetched; browsing does not download any micro-app files.
+/// Prefer the bundle; only the matching SwiftKey release can supply missing resources.
 enum MicroAppGallerySource {
     struct Review: Sendable {
         let listing: MicroAppGallery.Listing
@@ -16,17 +16,12 @@ enum MicroAppGallerySource {
         }
     }
 
-    static func webURL(tingVersion: String) -> URL? {
-        galleryURL(under: "https://github.com/bobuk-io/ting/tree", tingVersion: tingVersion)
-    }
+    static var webURL: URL? { galleryURL(under: "https://github.com/amebalabs/SwiftKey/tree") }
 
-    static func rawURL(tingVersion: String) -> URL? {
-        galleryURL(under: "https://raw.githubusercontent.com/bobuk-io/ting", tingVersion: tingVersion)
-    }
-
-    private static func galleryURL(under root: String, tingVersion: String) -> URL? {
-        guard tingVersion.wholeMatch(of: #/[0-9]+\.[0-9]+\.[0-9]+/#) != nil else { return nil }
-        return URL(string: "\(root)/v\(tingVersion)/docs/micro-apps/gallery/")
+    private static func galleryURL(under root: String) -> URL? {
+        guard let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+              version.wholeMatch(of: #/[0-9]+\.[0-9]+\.[0-9]+/#) != nil else { return nil }
+        return URL(string: "\(root)/v\(version)/Packages/SwiftKeyCore/docs/micro-apps/gallery/")
     }
 
     private static let session: URLSession = {
@@ -49,18 +44,18 @@ enum MicroAppGallerySource {
         return nil
     }()
 
-    static func index(tingVersion: String) async throws -> MicroAppGallery {
-        let data = try await fetch("catalog.json", tingVersion: tingVersion, limit: MicroAppGallery.maxIndexSize)
+    static func index() async throws -> MicroAppGallery {
+        let data = try await fetch("catalog.json", limit: MicroAppGallery.maxIndexSize)
         return try MicroAppGallery.decode(data)
     }
 
-    static func review(_ listing: MicroAppGallery.Listing, tingVersion: String, maxTimeLimit: Int) async throws -> Review {
-        let data = try await fetch(listing.fileName, tingVersion: tingVersion, limit: MicroAppChecker.maxFileSize)
+    static func review(_ listing: MicroAppGallery.Listing, maxTimeLimit: Int) async throws -> Review {
+        let data = try await fetch(listing.fileName, limit: MicroAppChecker.maxFileSize)
         try Task.checkCancellation()
         return try Review(listing: listing, data: data, maxTimeLimit: maxTimeLimit)
     }
 
-    private static func fetch(_ fileName: String, tingVersion: String, limit: Int) async throws -> Data {
+    private static func fetch(_ fileName: String, limit: Int) async throws -> Data {
         if let previewFolder = previewFolder ?? Bundle.main.resourceURL?.appendingPathComponent("micro-apps/gallery"), FileManager.default.fileExists(atPath: previewFolder.path) {
             let file = try FileHandle(forReadingFrom: previewFolder.appendingPathComponent(fileName))
             defer { try? file.close() }
@@ -68,7 +63,7 @@ enum MicroAppGallerySource {
             guard data.count <= limit else { throw MicroAppGallery.Problem.tooLarge }
             return data
         }
-        guard let directory = rawURL(tingVersion: tingVersion) else { throw URLError(.badURL) }
+        guard let directory = galleryURL(under: "https://raw.githubusercontent.com/amebalabs/SwiftKey") else { throw URLError(.badURL) }
         let (bytes, response) = try await session.bytes(from: directory.appendingPathComponent(fileName))
         defer { bytes.task.cancel() }
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {

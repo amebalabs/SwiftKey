@@ -152,7 +152,9 @@ public enum ChildProcess {
         var buffer = [UInt8](repeating: 0, count: 65_536)
 
         func readAvailable(_ fd: inout Int32, into data: inout Data, cut: inout Bool, onChunk: (@Sendable (Data) -> Void)? = nil) {
-            while fd >= 0 {
+            // A busy writer may never yield EAGAIN. Give the other stream, cancellation
+            // and the deadline a turn after at most 256 KiB.
+            for _ in 0..<4 where fd >= 0 {
                 let n = read(fd, &buffer, buffer.count)
                 if n > 0 {
                     let chunk = Data(buffer[0..<n])

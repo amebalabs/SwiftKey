@@ -33,6 +33,11 @@ final class ConfigStoreGuardTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), broken, "The broken file stays as written")
         XCTAssertTrue(model.configError?.hasPrefix("Cannot save") == true, model.configError ?? "")
 
+        let before = model.config
+        XCTAssertThrowsError(try model.replaceConfig(good))
+        XCTAssertEqual(model.config, before)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), broken)
+
         // Fixed by hand: loads, and saving works again.
         try LauncherConfigCodec.encode(good).write(to: url)
         model.reload()

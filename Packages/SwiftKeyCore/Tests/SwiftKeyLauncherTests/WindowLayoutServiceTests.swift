@@ -308,6 +308,19 @@ final class WindowLayoutServiceTests: XCTestCase {
                         hotkeys: hotkeys, accessibilityCheck: { trusted }, layoutService: service)
     }
 
+    func testDeleteOnlyTheSelectedDuplicateAndRejectStaleRows() throws {
+        let clock = TestClock()
+        let (service, _) = service(FakeSystem(clock: clock), clock: clock)
+        let model = try model(service: service)
+        let active = WindowLayout(name: "Work", windows: [saved("com.apple.Notes", "Notes", 0)])
+        let duplicate = WindowLayout(name: "work", windows: [])
+        model.update { $0.windowManagement.layouts = [active, duplicate] }
+        XCTAssertThrowsError(try model.deleteLayout(at: 0, matching: duplicate))
+        try model.deleteLayout(at: 1, matching: duplicate)
+        XCTAssertThrowsError(try model.deleteLayout(at: 1, matching: duplicate))
+        XCTAssertEqual(try ConfigStore(url: model.store.url).load().get().windowManagement.layouts, [active])
+    }
+
     func testRenamingALayoutRewritesItsBindingsInTheFile() throws {
         let clock = TestClock()
         let (service, _) = service(FakeSystem(clock: clock), clock: clock)
@@ -329,7 +342,7 @@ final class WindowLayoutServiceTests: XCTestCase {
         XCTAssertThrowsError(try model.renameLayout("Office", to: "home"))
         XCTAssertEqual(try ConfigStore(url: model.store.url).load().get(), stored, "A refused name saves nothing")
 
-        model.deleteLayout("home")
+        try model.deleteLayout(at: 1, matching: stored.windowManagement.layouts[1])
         XCTAssertFalse(model.issues.contains { $0.kind == .unknownLayout }, "Inactive import data does not warn at launch")
         XCTAssertEqual(LauncherConfigValidator.bindingIssues(in: model.config).filter { $0.kind == .unknownLayout }.map(\.message),
                        ["No layout named Home for W 2."])

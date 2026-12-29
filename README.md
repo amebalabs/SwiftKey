@@ -456,10 +456,10 @@ This opens the menu and navigates through the specified path. When the target la
 
 ## A Separate Config for Testing
 
-Set `SWIFTKEY_CONFIG` to a config file path to start SwiftKey with that file. Micro-apps are then read from `<config>.micro/`, data files (approvals, search history) are kept next to it with the config file name in front, and settings are kept in their own preferences domain, so your own config, data and settings are never touched:
+In a **Debug build only**, set `SWIFTKEY_CONFIG` to start SwiftKey with a separate config file. Release builds ignore this variable. Micro-apps are then read from `<config>.micro/`, data files (approvals, search history) are kept next to it with the config file name in front, and settings are kept in their own preferences domain, so your own config, data and settings are never touched:
 
 ```sh
-SWIFTKEY_CONFIG=/tmp/swiftkey-test/config.yaml /Applications/SwiftKey.app/Contents/MacOS/SwiftKey
+SWIFTKEY_CONFIG=/tmp/swiftkey-test/config.yaml ./build/Build/Products/Debug/SwiftKey.app/Contents/MacOS/SwiftKey
 ```
 
 ## License

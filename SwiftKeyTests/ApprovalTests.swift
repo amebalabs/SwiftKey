@@ -154,6 +154,14 @@ final class ApprovalTests: XCTestCase {
         MenuItem(key: "t", title: "Top", action: "shell://date"),
     ]
 
+    func testDeepLinksNormalizeNamedKeysButKeepCharacterCase() {
+        let action = MenuItem(key: "F1", title: "Open", action: "open://https://example.com")
+        let root = [MenuItem(key: " ", title: "Space", submenu: [action])]
+        XCTAssertEqual(DeepLinkHandler.resolve(["Space", "f1"], in: root), .run(action, path: ["Space"]))
+        XCTAssertEqual(DeepLinkHandler.resolve(["D"], in: menu), .notFound)
+        XCTAssertEqual(DeepLinkHandler.resolve(["bad"], in: [MenuItem(key: "oops", title: "Invalid")]), .notFound)
+    }
+
     func testDeepLinkToCodeOnlyNavigates() {
         for (key, title) in [("g", "Git Pull"), ("m", "Menu"), ("j", "JSON")] {
             guard case let .navigate(groups, hint) = DeepLinkHandler.resolve(["d", key], in: menu) else {

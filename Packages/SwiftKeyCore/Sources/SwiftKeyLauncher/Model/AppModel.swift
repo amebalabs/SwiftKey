@@ -766,8 +766,15 @@ final class AppModel {
         apply(next)
     }
 
-    func deleteLayout(_ name: String) {
-        update { WindowLayoutRules.remove(name, in: &$0) }
+    func deleteLayout(at index: Int, matching layout: WindowLayout) throws {
+        // A file reload can replace the row while the confirmation dialog is open.
+        guard config.windowManagement.layouts.indices.contains(index),
+              config.windowManagement.layouts[index] == layout else {
+            throw WindowLayoutRules.Problem.notFound(layout.name)
+        }
+        var next = config
+        next.windowManagement.layouts.remove(at: index)
+        try write(next)
     }
 
     /// The hotkey of a layout; nil removes it. A refused key keeps the old one.
@@ -1069,8 +1076,8 @@ final class AppModel {
         schedule.refresh()
     }
 
-    func replaceConfig(_ imported: LauncherConfig) {
-        update { $0 = imported }
+    func replaceConfig(_ imported: LauncherConfig) throws {
+        try write(imported)
     }
 
     // MARK: LauncherConfig file

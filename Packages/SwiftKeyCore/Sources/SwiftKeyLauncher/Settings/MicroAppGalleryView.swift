@@ -23,7 +23,7 @@ struct MicroAppGalleryView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Micro-app Gallery").font(.title2.bold()).accessibilityAddTraits(.isHeader)
-            Text(MicroAppGallerySource.isPreview ? "Local gallery preview — not from GitHub." : "From the Ting gallery, bundled with SwiftKey.")
+            Text(MicroAppGallerySource.isPreview ? "Local gallery preview — not from GitHub." : "Included with SwiftKey.")
                 .foregroundStyle(.secondary)
             Text("Installing adds a file; it does not run it or grant approval.")
                 .foregroundStyle(.secondary)
@@ -43,7 +43,7 @@ struct MicroAppGalleryView: View {
                     .font(.caption).foregroundStyle(Color.accentColor).textSelection(.enabled)
             }
             HStack {
-                if let url = MicroAppGallerySource.webURL(tingVersion: tingVersion) {
+                if let url = MicroAppGallerySource.webURL {
                     Link("View on GitHub", destination: url)
                 }
                 if installed == nil, review == nil, gallery != nil || catalogError != nil {
@@ -155,7 +155,7 @@ struct MicroAppGalleryView: View {
         catalogError = nil
         installError = nil
         do {
-            let index = try await MicroAppGallerySource.index(tingVersion: tingVersion)
+            let index = try await MicroAppGallerySource.index()
             try Task.checkCancellation()
             gallery = index
         } catch {
@@ -168,7 +168,7 @@ struct MicroAppGalleryView: View {
         installError = nil
         do {
             let candidate = try await MicroAppGallerySource.review(
-                listing, tingVersion: tingVersion, maxTimeLimit: model.config.microApps.maxTimeout
+                listing, maxTimeLimit: model.config.microApps.maxTimeout
             )
             try Task.checkCancellation()
             review = candidate

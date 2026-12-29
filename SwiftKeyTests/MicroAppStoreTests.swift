@@ -1,6 +1,6 @@
 import XCTest
 import SwiftKeyCore
-@testable import SwiftKey
+@testable import SwiftKeyLauncher
 
 /// Every test uses its own temporary folder as the config directory; the real `~/.config/swiftkey`
 /// is never touched.
@@ -52,23 +52,23 @@ final class MicroAppStoreTests: XCTestCase {
 
     func testPathsSitNextToTheConfigFile() throws {
         let config = try temporaryConfig()
-        let store = MicroAppStore(configURL: config, paths: AppPaths(environment: [:]))
+        let store = MicroAppStore(configURL: config, environment: [:])
         XCTAssertEqual(store.folderURL.path, config.deletingLastPathComponent().appendingPathComponent("micro").path)
         XCTAssertEqual(store.logURL.path, config.deletingLastPathComponent().appendingPathComponent("micro-errors.log").path)
         // With SWIFTKEY_CONFIG, the config file name comes first, as for the other data files.
-        let paths = AppPaths(environment: ["SWIFTKEY_CONFIG": "/tmp/swiftkey-x/test.yaml"])
-        let custom = MicroAppStore(configURL: URL(fileURLWithPath: "/tmp/swiftkey-x/test.yaml"), paths: paths)
+        let override = URL(fileURLWithPath: "/tmp/swiftkey-x/test.yaml")
+        let custom = MicroAppStore(configURL: override, environment: ["SWIFTKEY_CONFIG": override.path])
         XCTAssertEqual(custom.folderURL.path, "/tmp/swiftkey-x/test.yaml.micro")
         XCTAssertEqual(custom.logURL.path, "/tmp/swiftkey-x/test.yaml.micro-errors.log")
-        let other = AppPaths(environment: ["SWIFTKEY_CONFIG": "/tmp/swiftkey-x/other.yaml"])
-        XCTAssertNotEqual(MicroAppStore(configURL: URL(fileURLWithPath: "/tmp/swiftkey-x/other.yaml"), paths: other).folderURL,
+        let other = URL(fileURLWithPath: "/tmp/swiftkey-x/other.yaml")
+        XCTAssertNotEqual(MicroAppStore(configURL: other, environment: ["SWIFTKEY_CONFIG": other.path]).folderURL,
                           custom.folderURL)
     }
 
     /// The app reads the user's PATH again on each load: the first one at start and every load
     /// that the watch makes after a file change.
     func testEveryLoadCallsOnLoadAlsoFromTheWatch() async throws {
-        let store = MicroAppStore(configURL: try temporaryConfig(), paths: AppPaths(environment: [:]))
+        let store = MicroAppStore(configURL: try temporaryConfig(), environment: [:])
         try makeFolder(store)
         var loads = 0
         store.onLoad = { loads += 1 }
@@ -80,7 +80,7 @@ final class MicroAppStoreTests: XCTestCase {
     }
 
     func testMissingFolderIsAnEmptyList() throws {
-        let store = MicroAppStore(configURL: try temporaryConfig(), paths: AppPaths(environment: [:]))
+        let store = MicroAppStore(configURL: try temporaryConfig(), environment: [:])
         let catalog = store.load()
         XCTAssertTrue(catalog.entries.isEmpty)
         XCTAssertTrue(catalog.issues.isEmpty)
@@ -88,7 +88,7 @@ final class MicroAppStoreTests: XCTestCase {
     }
 
     func testLoadsYamlFilesOnly() throws {
-        let store = MicroAppStore(configURL: try temporaryConfig(), paths: AppPaths(environment: [:]))
+        let store = MicroAppStore(configURL: try temporaryConfig(), environment: [:])
         try makeFolder(store)
         try put(Self.good, "say-hi.yaml", in: store)
         try put(Self.good, "notes.txt", in: store)
@@ -100,7 +100,7 @@ final class MicroAppStoreTests: XCTestCase {
     }
 
     func testLogListsProblemsAndIsEmptiedWhenFixed() throws {
-        let store = MicroAppStore(configURL: try temporaryConfig(), paths: AppPaths(environment: [:]))
+        let store = MicroAppStore(configURL: try temporaryConfig(), environment: [:])
         try makeFolder(store)
         try put(Self.good, "fine.yaml", in: store)
         try put("format: ting.microapp/2\nid: Bad\n", "broken.yaml", in: store)
@@ -118,7 +118,7 @@ final class MicroAppStoreTests: XCTestCase {
     }
 
     func testLiveAddChangeAndRemove() async throws {
-        let store = MicroAppStore(configURL: try temporaryConfig(), paths: AppPaths(environment: [:]))
+        let store = MicroAppStore(configURL: try temporaryConfig(), environment: [:])
         defer { store.stopWatching() }
         XCTAssertTrue(store.load().entries.isEmpty)
 

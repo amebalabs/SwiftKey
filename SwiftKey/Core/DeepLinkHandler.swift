@@ -92,7 +92,8 @@ class DeepLinkHandler: DependencyInjectable {
         var current = root
         var groups: [MenuItem] = []
         for key in keys {
-            guard let found = current.first(where: { $0.key == key }) else { return .notFound }
+            guard let normalized = SequenceKey.normalize(key),
+                  let found = current.first(where: { SequenceKey.normalize($0.key) == normalized }) else { return .notFound }
             if let submenu = found.submenu {
                 groups.append(found)
                 current = submenu

@@ -188,14 +188,14 @@ public enum SchedulePlanner {
         let rangeEnd = calendar.date(byAdding: .day, value: count, to: today) ?? today.addingTimeInterval(Double(count) * 86_400)
         let relevant = events.filter { $0.end > $0.start && $0.end > today && $0.start < rangeEnd }
             .sorted(by: eventOrder)
-        let availability = currentAvailability(in: relevant, now: now, calendar: calendar)
+        let availability = currentAvailability(in: relevant.filter { !$0.isDeclined }, now: now, calendar: calendar)
         var days: [ScheduleDay] = []
         days.reserveCapacity(count)
         for offset in 0..<count {
             guard let day = calendar.date(byAdding: .day, value: offset, to: today),
                   let next = calendar.date(byAdding: .day, value: 1, to: day) else { continue }
             let dayEvents = relevant.filter { $0.end > day && $0.start < next }
-            let freeSlots = freeSlots(events: dayEvents, day: day, nextDay: next,
+            let freeSlots = freeSlots(events: dayEvents.filter { !$0.isDeclined }, day: day, nextDay: next,
                                       cursor: offset == 0 ? max(now, day) : nil)
             days.append(ScheduleDay(date: day, events: dayEvents, freeSlots: freeSlots))
         }

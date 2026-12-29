@@ -414,7 +414,7 @@ private struct AdvancedSettings: View {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             let imported = try LauncherConfigCodec.decode(Data(contentsOf: url))
-            model.replaceConfig(imported)
+            try model.replaceConfig(imported)
             message = "Imported \(url.lastPathComponent)."
         } catch let error as LauncherConfigError {
             message = "Import failed: " + ConfigStore.LoadError.invalid(error).message

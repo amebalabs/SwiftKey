@@ -42,11 +42,6 @@ final class ApprovalStore {
         try save()
     }
 
-    /// True when the micro-app `id` was approved with exactly this content hash.
-    func isMicroApproved(id: String, hash: String) -> Bool {
-        approvals.micro.isApproved(id: id, hash: hash)
-    }
-
     /// Approves the micro-app `id` with this content hash and saves. Throws when the file cannot
     /// be written; the approval then holds for this run only.
     func approveMicro(id: String, hash: String) throws {

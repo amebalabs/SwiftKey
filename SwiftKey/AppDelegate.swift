@@ -41,6 +41,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Observable
         // Reset the static container to avoid memory leaks
         AppDelegate.initialContainer = nil
 
+        guard !AppPaths.isHostingTests else { return }
         // Start loading the config immediately
         Task {
             logger.notice("Loading initial configuration in AppDelegate.init")
@@ -77,6 +78,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Observable
     }
 
     func applicationDidFinishLaunching(_: Notification) {
+        guard !AppPaths.isHostingTests else { return }
         WorkingApp.shared.start()
         logger.notice("SwiftKey application starting")
 

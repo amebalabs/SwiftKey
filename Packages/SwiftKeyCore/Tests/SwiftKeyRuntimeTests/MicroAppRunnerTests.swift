@@ -94,6 +94,17 @@ final class MicroAppRunnerTests: XCTestCase {
 
     // MARK: Limits
 
+    func testContinuousOutputDoesNotStarveTimeoutOrStderr() async throws {
+        var r = try runner(timeLimit: 0.25)
+        r.outputLimit = 1024
+        let start = Date()
+        let result = await r.run(app("echo ready >&2; exec /usr/bin/yes"))
+        guard case .timeout(let output) = result else { return XCTFail("expected timeout") }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 5)
+        XCTAssertTrue(output.stdout.hasPrefix("y"))
+        XCTAssertEqual(output.stderr, "ready\n")
+    }
+
     func testTimeoutKeepsEarlierOutputAndStopsChildren() async throws {
         let start = Date()
         let result = try await runner(timeLimit: 0.5).run(app("echo before; echo warn >&2; sleep 30 & echo $!; wait"))

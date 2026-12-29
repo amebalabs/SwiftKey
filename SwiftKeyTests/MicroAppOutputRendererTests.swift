@@ -2,7 +2,7 @@
 import AppKit
 import XCTest
 import SwiftKeyCore
-@testable import SwiftKey
+@testable import SwiftKeyLauncher
 
 /// The result panel drawing: the example micro-apps run for real and their output is drawn.
 final class MicroAppOutputRendererTests: XCTestCase {

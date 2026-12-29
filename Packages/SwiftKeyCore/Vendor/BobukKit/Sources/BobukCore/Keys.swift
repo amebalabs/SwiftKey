@@ -346,7 +346,7 @@ public enum Hotkey: Equatable, Hashable, Sendable, Codable {
 
     /// Other names of keys, as configs written for other tools spell them.
     private static let keyAliases: [String: String] = [
-        "enter": "return", "esc": "escape", "backspace": "delete",
+        "enter": "return", "esc": "escape", "backspace": "delete", "\"": "'",
     ]
 
     /// Canonical config string. `Hotkey(string: h.string) == h` for every valid hotkey.

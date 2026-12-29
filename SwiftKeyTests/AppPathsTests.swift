@@ -71,10 +71,14 @@ final class AppPathsTests: XCTestCase {
         XCTAssertNil(paths.defaultsSuiteName)
     }
 
-    func testTestRunsFollowTheOverrideInAnyBuild() {
+    func testTestEnvironmentCannotEnableAnOverrideInRelease() {
         let environment = ["SWIFTKEY_CONFIG": "/tmp/x/config.yaml", AppPaths.testEnvironmentKey: "/tmp/x.xctestconfiguration"]
         let paths = AppPaths(environment: environment, home: home, isDebugBuild: false)
-        XCTAssertEqual(paths.configOverride?.path, "/tmp/x/config.yaml")
-        XCTAssertFalse(paths.ignoredOverride)
+        XCTAssertNotEqual(paths.configOverride?.path, "/tmp/x/config.yaml")
+        XCTAssertNotEqual(paths.url(for: "approvals.json").path, "/tmp/x/config.yaml.approvals.json")
+        XCTAssertTrue(paths.ignoredOverride)
+        let debug = AppPaths(environment: environment, home: home, isDebugBuild: true)
+        XCTAssertEqual(debug.configOverride?.path, "/tmp/x/config.yaml")
+        XCTAssertFalse(debug.ignoredOverride)
     }
 }

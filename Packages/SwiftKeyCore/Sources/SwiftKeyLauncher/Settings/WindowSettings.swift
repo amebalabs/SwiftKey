@@ -164,8 +164,8 @@ private struct WindowLayoutsSection: View {
     var body: some View {
         let layouts = model.config.windowManagement.layouts
         Section {
-            ForEach(Array(layouts.enumerated()), id: \.offset) { _, layout in
-                WindowLayoutRow(layout: layout, isSaving: $isSaving, error: $error)
+            ForEach(Array(layouts.enumerated()), id: \.offset) { index, layout in
+                WindowLayoutRow(index: index, layout: layout, isSaving: $isSaving, error: $error)
             }
             LabeledContent(layouts.isEmpty ? "No saved layouts"
                            : layouts.count == 1 ? "1 saved layout" : "\(layouts.count) saved layouts") {
@@ -212,7 +212,11 @@ private struct WindowLayoutsSection: View {
 }
 
 private struct WindowLayoutRow: View {
+    let index: Int
     let layout: WindowLayout
+    private var duplicate: Bool {
+        model.config.windowManagement.layouts.prefix(index).contains { $0.id == layout.id }
+    }
     @Binding var isSaving: Bool
     @Binding var error: String?
     @Environment(AppModel.self) private var model
@@ -224,7 +228,8 @@ private struct WindowLayoutRow: View {
                 ShortcutRecorderField(target: .layout(layout.name), title: layout.name, hotkey: layout.hotkey,
                                       problem: model.layoutHotkeyProblem(layout.name),
                                       clear: { try model.setLayoutHotkey(layout.name, hotkey: nil) })
-                Button("Update", action: update).controlSize(.small).disabled(isSaving)
+                    .disabled(duplicate)
+                Button("Update", action: update).controlSize(.small).disabled(isSaving || duplicate)
                     .help("Save the windows open now in this layout")
                     .accessibilityLabel("Update \(layout.name) with the windows open now")
                 Button(role: .destructive, action: delete) { Image(systemName: "trash") }
@@ -237,6 +242,7 @@ private struct WindowLayoutRow: View {
                 TextField("Name", text: $draft)
                     .textFieldStyle(.plain)
                     .onSubmit(rename)
+                    .disabled(duplicate)
                     .accessibilityLabel("Layout name")
                 if !layout.previousNames.isEmpty {
                     Text("Also accepts \(layout.previousNames.joined(separator: ", "))")
@@ -276,7 +282,7 @@ private struct WindowLayoutRow: View {
         guard LayoutPrompts.confirm("Delete the layout \(layout.name)?",
                                     detail: "Menu items that use this layout will stop working. You can change them in Menu Editor.",
                                     button: "Delete") else { return }
-        model.deleteLayout(layout.name)
+        do { try model.deleteLayout(at: index, matching: layout) } catch { self.error = error.localizedDescription }
     }
 }
 

@@ -100,10 +100,9 @@ private struct YAMLSubsetParser {
         var body = Substring(text)
         if body.hasPrefix("\u{FEFF}") { body = body.dropFirst() }
         var number = 0
-        for rawLine in body.split(separator: "\n", omittingEmptySubsequences: false) {
+        // Swift treats CRLF as a single Character, distinct from LF.
+        for raw in body.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" || $0 == "\r\n" || $0 == "\r" }) {
             number += 1
-            var raw = rawLine
-            if raw.hasSuffix("\r") { raw = raw.dropLast() }
             let spaces = raw.prefix { $0 == " " }.count
             lines.append(YAMLLine(number: number, indent: spaces, text: raw.dropFirst(spaces), raw: raw))
         }

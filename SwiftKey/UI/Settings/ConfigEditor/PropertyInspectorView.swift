@@ -416,7 +416,7 @@ struct PropertyInspectorView: View {
                     onUpdate(updatedItem)
                 }
             ))
-            .disabled(item.submenu?.isEmpty ?? true)
+            .disabled(item.batch != true && (item.submenu?.isEmpty ?? true))
             fieldError("batch")
 
             optionToggle("Hidden", "Leave out of the menu and Search; the key still works.", isOn: Binding(

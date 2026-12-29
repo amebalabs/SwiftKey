@@ -200,6 +200,8 @@ output:
             return s.value
         }
         #expect(value(clip) == "x\ny\n")
+        let windows = try YAMLSubset.parse("a: |\r\n  x\r\n  y\r\n\r\nb: 1\r\n")
+        #expect(value(windows) == "x\ny\n")
         #expect(value(strip) == "x")
         #expect(value(keep) == "x\n\n\n")
     }

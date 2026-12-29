@@ -10,7 +10,6 @@ final class ApprovalWindowController: NSObject, ApprovalPrompt, NSWindowDelegate
     private var window: NSWindow?
     private var continuation: CheckedContinuation<Bool, Never>?
     private var previousApp: NSRunningApplication?
-    private var returnsFocus = true
 
     /// Makes no window; the window opens on the main actor when there is something to ask.
     nonisolated override init() {
@@ -18,10 +17,13 @@ final class ApprovalWindowController: NSObject, ApprovalPrompt, NSWindowDelegate
     }
 
     @MainActor
-    func ask(_ pending: [PendingCode], returnsFocus: Bool) async -> Bool {
-        // One question at a time: a second request while the window is open is declined.
-        guard window == nil else { return false }
-        self.returnsFocus = returnsFocus
+    func ask(_ pending: [PendingCode]) async -> Bool {
+        // Never replace an unanswered prompt or let its decision approve another request.
+        if let window {
+            window.makeKeyAndOrderFront(nil)
+            NSSound.beep()
+            return false
+        }
         return await withCheckedContinuation { continuation in
             self.continuation = continuation
             show(pending)
@@ -56,7 +58,7 @@ final class ApprovalWindowController: NSObject, ApprovalPrompt, NSWindowDelegate
         self.window = nil
         window?.delegate = nil
         window?.close()
-        if !approved || returnsFocus { previousApp?.activate() }
+        previousApp?.activate()
         previousApp = nil
         continuation.resume(returning: approved)
     }
@@ -75,14 +77,10 @@ struct ApprovalView: View {
     let decide: (Bool) -> Void
 
     static func windowTitle(_ pending: [PendingCode]) -> String {
-        if pending.count == 1, case .microApp = pending[0].subject { return "Run Micro-app?" }
         return pending.count == 1 ? "Run Command?" : "Run Commands?"
     }
 
     private var headline: String {
-        if pending.count == 1, case .microApp = pending[0].subject {
-            return "This micro-app is new or changed. SwiftKey runs it with your full rights only after you approve every line."
-        }
         return pending.count == 1
             ? "SwiftKey runs this command only after you approve its exact text."
             : "SwiftKey runs these \(pending.count) commands only after you approve their exact text."
@@ -133,20 +131,6 @@ private struct PendingCodeView: View {
             Text(kindLabel + " from " + code.origin)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            if case .microApp(let app) = code.subject {
-                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 3) {
-                    ForEach(app.facts, id: \.self) { fact in
-                        GridRow {
-                            Text(fact.label)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Text(fact.value)
-                                .font(.caption)
-                                .textSelection(.enabled)
-                        }
-                    }
-                }
-            }
             Text(code.text)
                 .font(.system(.body, design: .monospaced))
                 .textSelection(.enabled)
@@ -159,13 +143,9 @@ private struct PendingCodeView: View {
     }
 
     private var kindLabel: String {
-        switch code.subject {
-        case .command(let request):
-            switch request.kind {
-            case .shell: return "Shell command"
-            case .dynamic: return "Dynamic menu command"
-            }
-        case .microApp: return "Micro-app"
+        switch code.request.kind {
+        case .shell: return "Shell command"
+        case .dynamic: return "Dynamic menu command"
         }
     }
 }

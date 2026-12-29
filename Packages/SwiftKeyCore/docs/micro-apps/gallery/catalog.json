@@ -14,7 +14,7 @@
       "id": "count-text",
       "title": "Count Words",
       "description": "Count words, characters, and newlines.",
-      "dataAccess": "Reads clipboard text and shows counts in Ting. No network requests.",
+      "dataAccess": "Reads clipboard text and shows counts in SwiftKey. No network requests.",
       "requirements": "macOS command-line tools: wc and awk.",
       "minimumTingVersion": "0.7.28",
       "sha256": "93ee9078268f03489e5fa4d8439410672439db690683af75f505f0a63ae8cc85"
@@ -41,7 +41,7 @@
       "id": "finder-checksum",
       "title": "Finder Checksum",
       "description": "Show SHA-256 checksums for files selected in Finder.",
-      "dataAccess": "Reads the selected paths and file contents, and shows hashes in Ting. No network requests.",
+      "dataAccess": "Reads the selected paths and file contents, and shows hashes in SwiftKey. No network requests.",
       "requirements": "Automation permission for Finder, readable files, and macOS shasum.",
       "minimumTingVersion": "0.7.28",
       "sha256": "35c81246086659de067c8fb3b6e8448d15e9e59a0c0acbd73f624510af7137bf"
@@ -59,7 +59,7 @@
       "id": "app-info",
       "title": "About the Active App",
       "description": "Show the name, bundle ID, and path of the active app, plus its front window details.",
-      "dataAccess": "Reads app and window metadata, which may include a document path or URL. Shows it in Ting; no network requests.",
+      "dataAccess": "Reads app and window metadata, which may include a document path or URL. Shows it in SwiftKey; no network requests.",
       "requirements": "Accessibility permission for window details. No additional tools.",
       "minimumTingVersion": "0.7.28",
       "sha256": "564ef957cddbedd06b8d6048331b4aa6bbde75f7c19612845b462fa56ed7ea03"
@@ -68,10 +68,10 @@
       "id": "add-reminder",
       "title": "Add Reminder",
       "description": "Add an undated reminder to the default list in Apple Reminders.",
-      "dataAccess": "Sends the title you enter to Apple Reminders after review and adds it to the default list. No network requests from Ting; Reminders may sync the list.",
-      "requirements": "macOS osascript, Apple Reminders with a default list, and Automation permission for Ting to control Reminders.",
+      "dataAccess": "Sends the title you enter to Apple Reminders after review and adds it to the default list. No network requests from SwiftKey; Reminders may sync the list.",
+      "requirements": "macOS osascript, Apple Reminders with a default list, and Automation permission for SwiftKey to control Reminders.",
       "minimumTingVersion": "0.7.29",
-      "sha256": "1cbc1578bd23b16c78ffb11d5cce79d1e3bf5dbd64d5d716d2cbb2681caa8cf0"
+      "sha256": "218623108decbfac9a065cf38fe74be0d90cbb545ae0b5c3ad98920f9f4732c5"
     },
     {
       "id": "toggle-macos-theme",
@@ -86,8 +86,8 @@
       "id": "calendar-capture",
       "title": "Calendar capture",
       "description": "Review a one-off event and open it in Apple Calendar to import.",
-      "dataAccess": "Uses the event details you enter and the Mac's current time zone. After review, writes a private temporary .ics file and opens it in Apple Calendar. Ting makes no network requests and does not read or write your calendars.",
-      "requirements": "Python 3.6+ (the Xcode Command Line Tools provide /usr/bin/python3) and Apple Calendar. No Calendar permission for Ting.",
+      "dataAccess": "Uses the event details you enter and the Mac's current time zone. After review, writes a private temporary .ics file and opens it in Apple Calendar. SwiftKey makes no network requests and does not read or write your calendars.",
+      "requirements": "Python 3.6+ (the Xcode Command Line Tools provide /usr/bin/python3) and Apple Calendar. No Calendar permission for SwiftKey.",
       "minimumTingVersion": "0.7.33",
       "sha256": "615a5b96ab2cf9b95d698410ab51476b5197b5e837c6e8f1678a9d5e1a102bda"
     }

@@ -45,7 +45,7 @@ steps:
               end tell
           on error errorMessage number errorNumber
               if errorNumber is -1743 then
-                  set hint to "Allow Ting to control Reminders in " & ¬
+                  set hint to "Allow SwiftKey to control Reminders in " & ¬
                       "System Settings > Privacy & Security > Automation."
                   error hint number errorNumber
               else if errorNumber is -1728 then

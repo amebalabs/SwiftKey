@@ -1,6 +1,7 @@
 import XCTest
 import SwiftKeyCore
 @testable import SwiftKey
+@testable import SwiftKeyLauncher
 
 final class LaunchaServiceTests: XCTestCase {
     private func temporary() throws -> URL {
@@ -54,8 +55,10 @@ final class LaunchaServiceTests: XCTestCase {
         try app(root.appendingPathComponent("Two.app"))
         let cached = await index.refreshIfNeeded()
         XCTAssertEqual(cached.apps.count, 1)
-        let cancelled = Task { await index.refreshOnOpen() }
-        cancelled.cancel()
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await index.refreshOnOpen()
+        }
         _ = await cancelled.value
         let afterCancel = await index.search("", history: LaunchHistory())
         XCTAssertEqual(afterCancel.count, 1)
@@ -84,7 +87,10 @@ final class LaunchaServiceTests: XCTestCase {
         let deepApp = folder.appendingPathComponent("Deep.app")
         try app(deepApp, id: "com.ameba.test.deep")
         try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("Loop"), withDestinationURL: root)
-        let index = LaunchaAppIndex(home: root, roots: [root])
+        let bounded = LaunchaAppIndex(home: root, roots: [root])
+        let skipped = await bounded.refreshOnOpen()
+        XCTAssertTrue(skipped.apps.isEmpty, "The default scan stops before depth 33")
+        let index = LaunchaAppIndex(home: root, roots: [root], maxDepth: 33)
         let result = await index.refreshOnOpen()
         XCTAssertEqual(result.apps.map(\.url.path), [deepApp.path])
         XCTAssertTrue(result.issues.isEmpty)
@@ -143,14 +149,16 @@ final class LaunchaServiceTests: XCTestCase {
         _ = await store.record(.failed, id: "ignored")
         _ = await store.record(.revealed, id: "ignored")
         XCTAssertEqual(try LaunchHistory.decode(Data(contentsOf: url)), saved)
-        let isolated = AppPaths(environment: ["SWIFTKEY_CONFIG": root.appendingPathComponent("config.yaml").path], home: root)
-        XCTAssertEqual(isolated.url(for: "launcha-history.json").path, root.path + "/config.yaml.launcha-history.json")
-        XCTAssertEqual(AppPaths(environment: [:], home: root).url(for: "launcha-history.json").path,
+        let environment = ["SWIFTKEY_CONFIG": root.appendingPathComponent("config.yaml").path]
+        let isolated = LaunchaHistoryStore.defaultURL(environment: environment, home: root)
+        XCTAssertEqual(isolated.path, root.path + "/config.yaml.launcha-history.json")
+        XCTAssertEqual(isolated, AppPaths(environment: environment, home: root).url(for: "launcha-history.json"))
+        XCTAssertEqual(LaunchaHistoryStore.defaultURL(environment: [:], home: root).path,
                        root.appendingPathComponent("Library/Application Support/SwiftKey/launcha-history.json").path)
-        // The running tests use the scheme's override, never the real history.
-        let defaultURL = await LaunchaHistoryStore().url
-        XCTAssertEqual(defaultURL, AppPaths.current.url(for: "launcha-history.json"))
-        XCTAssertNotNil(AppPaths.current.configOverride)
+        // The host passes its resolved override even when XCTest has no SWIFTKEY_CONFIG.
+        let config = try XCTUnwrap(AppPaths.current.configOverride)
+        XCTAssertEqual(LaunchaHistoryStore.defaultURL(environment: ["SWIFTKEY_CONFIG": config.path]),
+                       AppPaths.current.url(for: "launcha-history.json"))
     }
 
     func testFreshHistoryAndWriteFailure() async throws {

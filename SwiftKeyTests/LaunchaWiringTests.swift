@@ -1,6 +1,7 @@
 import SwiftKeyCore
 import XCTest
 @testable import SwiftKey
+@testable import SwiftKeyLauncher
 
 /// How launcha reaches the menu: a chosen menu item runs through `KeyboardManager` like its keys,
 /// with real shell actions that leave files in a temporary folder.
@@ -59,12 +60,37 @@ final class LaunchaWiringTests: XCTestCase {
     }
 
     @MainActor
-    func testAnActionRunsAndCountsByItsPath() async {
-        let manager = manager(menu(self))
+    func testAnActionRunsAndCountsByItsPath() async throws {
+        let items = menu(self)
+        let manager = manager(items)
+        let home = try XCTUnwrap(folder)
+        let search = LaunchaModel(opener: ActionRunner(),
+                                   historyStore: LaunchaHistoryStore(url: home.appendingPathComponent("history.json")),
+                                   consent: LaunchaConsentStore(url: home.appendingPathComponent("consent.json")),
+                                   home: home, makeServices: { policy in
+            .init(index: LaunchaAppIndex(home: home, protectedFolders: policy, roots: []),
+                  spotlight: LaunchaSpotlight(home: home, protectedFolders: policy))
+        })
+        search.setMenu(MenuItemTree.build(items).items, url: home.appendingPathComponent("menu.yaml"))
+        var run: Task<KeyPressResult, Never>?
+        search.runMenu = { path in
+            XCTAssertEqual(path, ["d", "g", "s"])
+            run = Task { await manager.runFromLauncha(path: path) }
+        }
+        let launched = expectation(description: "Menu action ran")
         var launches: [String] = []
-        manager.onLaunch = { launches.append($0) }
-        let result = await manager.runFromLauncha(path: ["d", "g", "s"])
+        manager.onLaunch = { id in
+            launches.append(id)
+            launched.fulfill()
+        }
+        search.open()
+        search.query = "Status"
+        XCTAssertEqual(search.selectedRow?.id, "menu:d g s")
+        await search.activateSelection()
+        XCTAssertFalse(search.isOpen)
+        let result = try await XCTUnwrap(run).value
         XCTAssertEqual(result, .actionExecuted(sticky: false))
+        await fulfillment(of: [launched], timeout: 5)
         waitForFiles(["status"])
         XCTAssertEqual(launches, ["menu:d g s"])
     }

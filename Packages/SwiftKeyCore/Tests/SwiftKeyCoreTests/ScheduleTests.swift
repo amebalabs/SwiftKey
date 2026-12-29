@@ -25,6 +25,18 @@ import Testing
         #expect(review.calendarURL?.absoluteString == "ical://ekevent/3199FFD1-CAFE-4E1A-9E0B-DC5EF3D9C1AB")
     }
 
+    @Test func declinedEventsStayVisibleButDoNotReserveTime() {
+        var declined = event("No", date(8), date(11))
+        declined.isDeclined = true
+        var allDay = event("No all day", date(0), date(0, day: 2), allDay: true)
+        allDay.isDeclined = true
+        let plan = SchedulePlanner.plan(events: [declined, allDay, event("Yes", date(10), date(11))],
+                                        now: date(9), calendar: calendar, dayCount: 1)
+        #expect(plan.availability == .free(until: date(10)))
+        #expect(plan.days[0].events.count == 3)
+        #expect(plan.days[0].freeSlots == [ScheduleFreeSlot(start: date(9), end: date(10))])
+    }
+
     @Test func groupsEventsAndMergesBusyTimeIntoFreeSlots() {
         let now = date(8)
         let events = [

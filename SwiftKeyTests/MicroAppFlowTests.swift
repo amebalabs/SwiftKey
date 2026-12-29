@@ -1,25 +1,26 @@
 import AppKit
 import SwiftKeyCore
+@testable import SwiftKeyLauncher
 @testable import SwiftKeyRuntime
 import XCTest
 @testable import SwiftKey
 
 /// The start path of a micro-app with a temporary config: folder, approvals, runner, result rules
-/// and the real flow controller. The flow never puts its panel on screen, a private pasteboard
-/// stands in for the clipboard, and every approval is recorded in a temporary store beforehand,
-/// so no window opens and the person's screen, clipboard and files are not touched.
+/// and the real launcher flow. Its panels stay off screen, with a private pasteboard and the
+/// host's approval store in a temporary directory.
 @MainActor
 final class MicroAppFlowTests: XCTestCase {
     private var directory: URL!
     private var configURL: URL!
-    private var paths: AppPaths!
+    private var environment: [String: String] { [AppPaths.environmentKey: configURL.path] }
+    private var paths: AppPaths { AppPaths(environment: environment, isDebugBuild: true) }
     private var pasteboard: NSPasteboard!
+    private var menuRunner: MenuRunner?
 
     override func setUp() async throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("swiftkey-flow-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         configURL = directory.appendingPathComponent("swiftkey-test.yaml")
-        paths = AppPaths(environment: [AppPaths.environmentKey: configURL.path])
         pasteboard = NSPasteboard(name: NSPasteboard.Name("com.ameba.SwiftKey.tests." + UUID().uuidString))
     }
 
@@ -36,6 +37,7 @@ final class MicroAppFlowTests: XCTestCase {
     private func runner(timeLimit: TimeInterval = 20, outputLimit: Int = MicroAppRunRules.outputLimit) -> MicroAppRunner {
         var runner = MicroAppRunner()
         runner.path = { "/usr/bin:/bin:/usr/sbin:/sbin" }
+        runner.environment = [:]
         runner.workingDirectory = directory.path
         runner.timeLimit = timeLimit
         runner.outputLimit = outputLimit
@@ -48,7 +50,7 @@ final class MicroAppFlowTests: XCTestCase {
 
     /// A store over the temporary micro-apps folder with these files in it.
     private func store(_ files: [String: String]) throws -> MicroAppStore {
-        let store = MicroAppStore(configURL: configURL, paths: paths)
+        let store = MicroAppStore(configURL: configURL, environment: environment)
         try FileManager.default.createDirectory(at: store.folderURL, withIntermediateDirectories: true)
         for (name, text) in files {
             try text.write(to: store.folderURL.appendingPathComponent(name), atomically: true, encoding: .utf8)
@@ -67,10 +69,13 @@ final class MicroAppFlowTests: XCTestCase {
     }
 
     private func flow(_ catalog: MicroAppCatalog, approvals: ApprovalStore) -> MicroAppFlowController {
-        let gate = ApprovalGate(store: approvals)
-        let flow = MicroAppFlowController(gate: gate, values: MicroAppValueStore(url: paths.url(for: "micro-values.json")),
-                                          runner: runner(), pasteboard: pasteboard, presentsWindow: false, frontmost: { nil })
-        gate.microApps = flow
+        let launcherApprovals = MicroAppApprovalStore(url: MicroAppApprovalStore.defaultURL(environment: environment))
+        launcherApprovals.readHost = { approvals.load(); return approvals.approvals.micro }
+        launcherApprovals.approveHost = { try approvals.approveMicro(id: $0, hash: $1) }
+        let flow = MicroAppFlowController(approvals: launcherApprovals,
+                                          values: MicroAppValueStore(url: MicroAppValueStore.defaultURL(environment: environment)),
+                                          runner: runner(), pasteboard: pasteboard, presentsWindow: false, frontmost: { nil },
+                                          linkNotice: MicroAppLinkNoticeStore(url: MicroAppLinkNoticeStore.defaultURL(environment: environment)))
         flow.setCatalog(catalog)
         addTeardownBlock { @MainActor in flow.close() }
         return flow
@@ -106,31 +111,25 @@ final class MicroAppFlowTests: XCTestCase {
 
     """
 
-    /// Runs `start` to its end: an error that fits two lines is a toast and ends the flow at once;
-    /// a longer one is a panel, closed here with Esc. Returns the outcome and the message shown.
-    private func finish(_ flow: MicroAppFlowController,
-                        _ start: @escaping @MainActor () async -> MicroAppOutcome) async -> (MicroAppOutcome, String) {
-        var toasts: [String] = []
-        flow.onToast = { toasts.append($0) }
-        let run = Task { await start() }
-        var shown = ""
-        let deadline = Date().addingTimeInterval(10)
-        while Date() < deadline, toasts.isEmpty {
-            if case .result(let content) = flow.session.state {
-                shown = content.text
-                flow.handle(.escape)
-                break
-            }
-            try? await Task.sleep(nanoseconds: 20_000_000)
+    /// A failed start returns immediately, leaving either a toast or an error panel.
+    private func finish(_ flow: MicroAppFlowController, _ start: LaunchaMicroStart) async -> (LauncherRunResult, String) {
+        var toast: String?
+        flow.onToast = { toast = $0 }
+        let outcome = await flow.run(start)
+        if case .result(let content) = flow.session.state {
+            XCTAssertTrue(content.isError)
+            flow.handle(.escape)
+            return (outcome, content.text)
         }
-        let outcome = await run.value
-        return (outcome, toasts.first ?? shown)
+        return (outcome, toast ?? "")
     }
 
     // MARK: Files and approvals
 
     func testApprovalsAndValuesSitNextToTheConfigNotInTheFolderOrConfig() {
-        let store = MicroAppStore(configURL: configURL, paths: paths)
+        let store = MicroAppStore(configURL: configURL, environment: environment)
+        XCTAssertEqual(store.folderURL.path, configURL.path + ".micro")
+        XCTAssertEqual(MicroAppValueStore.defaultURL(environment: environment), paths.url(for: "micro-values.json"))
         for name in ["approvals.json", "micro-values.json"] {
             let url = paths.url(for: name)
             XCTAssertEqual(url.path, configURL.path + "." + name)
@@ -153,27 +152,45 @@ final class MicroAppFlowTests: XCTestCase {
         var catalog = store.load()
         guard case .working(let app, let entry) = catalog.resolve("format-json") else { return XCTFail("the example must load") }
         XCTAssertEqual(entry.contentHash, MicroAppApprovals.hash(try Data(contentsOf: fileURL)))
-        XCTAssertFalse(approvals.isMicroApproved(id: app.id, hash: entry.contentHash))
+        let first = flow(catalog, approvals: approvals)
+        first.folderDisplay = { store.displayPath }
+        pasteboard.clearContents()
+        pasteboard.setString(#"{"b":1,"a":[1,2]}"#, forType: .string)
+        var outcome: LauncherRunResult?
+        first.start(id: app.id) { outcome = $0 }
+        let displayedFile = store.displayPath + "/format-json.yaml"
+        XCTAssertEqual(first.session.state, .approval(app, file: displayedFile))
+        XCTAssertEqual(app.approvalText, try String(contentsOf: fileURL, encoding: .utf8))
+        XCTAssertFalse(approvals.approvals.micro.isApproved(id: app.id, hash: entry.contentHash))
         XCTAssertFalse(FileManager.default.fileExists(atPath: approvalsURL.path))
 
-        // Approve and run.
-        try approvals.approveMicro(id: app.id, hash: entry.contentHash)
-        let result = await runner().run(app, stdin: #"{"b":1,"a":[1,2]}"#)
-        let plan = MicroAppResultPlan.make(app: app, result: result)
-        XCTAssertEqual(plan.clipboard, "{\n  \"a\": [\n    1,\n    2\n  ],\n  \"b\": 1\n}")
-        guard case .panel(let content) = plan.show else { return XCTFail("expected the result panel") }
+        first.handle(.commandEnter)
+        await waitForResult(first)
+        XCTAssertEqual(outcome, .ran(true))
+        XCTAssertEqual(pasteboard.string(forType: .string), "{\n  \"a\": [\n    1,\n    2\n  ],\n  \"b\": 1\n}")
+        guard case .result(let content) = first.session.state else { return XCTFail("expected the result panel") }
+        XCTAssertEqual(content.text, pasteboard.string(forType: .string))
         XCTAssertEqual(content.notes, ["Copied"])
         XCTAssertEqual(content.style, .code)
 
         // Second start, also after a restart of SwiftKey: approved.
         approvals = ApprovalStore(url: approvalsURL)
-        XCTAssertTrue(approvals.isMicroApproved(id: app.id, hash: entry.contentHash))
+        first.close()
+        XCTAssertTrue(approvals.approvals.micro.isApproved(id: app.id, hash: entry.contentHash))
+        let restarted = flow(catalog, approvals: approvals)
+        restarted.folderDisplay = { store.displayPath }
+        restarted.start(id: app.id)
+        XCTAssertEqual(restarted.session.state, .working(app))
+        await waitForResult(restarted)
 
         // Any edit asks again.
         try (String(contentsOf: fileURL, encoding: .utf8) + "# edited\n").write(to: fileURL, atomically: true, encoding: .utf8)
         catalog = store.load()
-        guard case .working(_, let edited) = catalog.resolve("format-json") else { return XCTFail("the edited file must load") }
-        XCTAssertFalse(approvals.isMicroApproved(id: app.id, hash: edited.contentHash))
+        guard case .working(let editedApp, let edited) = catalog.resolve("format-json") else { return XCTFail("the edited file must load") }
+        restarted.setCatalog(catalog)
+        restarted.start(id: app.id)
+        XCTAssertEqual(restarted.session.state, .approval(editedApp, file: displayedFile))
+        XCTAssertFalse(approvals.approvals.micro.isApproved(id: app.id, hash: edited.contentHash))
 
         // The approval is not in the folder and not in the config.
         let stored = try String(contentsOf: approvalsURL, encoding: .utf8)
@@ -185,13 +202,23 @@ final class MicroAppFlowTests: XCTestCase {
     func testTheApprovalWindowShowsTheWholeMicroApp() throws {
         let catalog = try store(["upper.yaml": Self.upper]).load()
         guard case .working(let app, let entry) = catalog.resolve("upper") else { return XCTFail("upper must load") }
-        let pending = PendingMicroApp(app: app, hash: entry.contentHash, file: "~/micro/upper.yaml")
-        XCTAssertEqual(pending.text, "tr a-z A-Z")
-        XCTAssertEqual(pending.facts.first, PendingMicroApp.Fact(label: "file", value: "~/micro/upper.yaml"))
-        let code = PendingCode(subject: .microApp(pending), title: app.shownName, path: "", origin: "the micro-app file x")
-        XCTAssertNil(code.request)
-        XCTAssertEqual(ApprovalView.windowTitle([code]), "Run Micro-app?")
-        XCTAssertEqual(code.id, "micro:upper:" + entry.contentHash)
+        let approvals = ApprovalStore(url: paths.url(for: "approvals.json"))
+        let flow = flow(catalog, approvals: approvals)
+        flow.folderDisplay = { "~/micro" }
+        var outcome: LauncherRunResult?
+        flow.start(id: "upper") { outcome = $0 }
+        guard case .approval(let shown, let file) = flow.session.state else { return XCTFail("expected approval") }
+        XCTAssertEqual(shown, app)
+        XCTAssertEqual(shown.id, "upper")
+        XCTAssertEqual(shown.approvalText, "tr a-z A-Z")
+        XCTAssertEqual(file, "~/micro/upper.yaml")
+        XCTAssertFalse(try XCTUnwrap(flow.flowPanel).isVisible)
+        flow.handle(.enter)
+        XCTAssertEqual(flow.session.state, .approval(app, file: file))
+        XCTAssertNil(outcome)
+        flow.handle(.escape)
+        XCTAssertEqual(outcome, .notRun)
+        XCTAssertFalse(approvals.approvals.micro.isApproved(id: app.id, hash: entry.contentHash))
     }
 
     // MARK: The flow
@@ -202,30 +229,29 @@ final class MicroAppFlowTests: XCTestCase {
         pasteboard.clearContents()
         pasteboard.setString("hello", forType: .string)
 
-        let outcome = await flow.run(id: "upper")
-        XCTAssertEqual(outcome, .ran(succeeded: true))
+        let outcome = await flow.run(.id("upper"))
+        XCTAssertEqual(outcome, .ran(true))
         XCTAssertEqual(pasteboard.string(forType: .string), "HELLO")
         XCTAssertFalse(flow.isOpen)
     }
 
-    func testAFailedRunShowsItsErrorAndReportsFailureWhenClosed() async throws {
+    func testAFailedRunReportsFailureWhileItsErrorIsStillOpen() async throws {
         let catalog = try store(["failing.yaml": Self.failing]).load()
         let flow = flow(catalog, approvals: try approvals(approving: catalog))
-        let run = Task { await flow.run(id: "failing") }
-        await waitForResult(flow)
+        let outcome = await flow.run(.id("failing"))
+        XCTAssertEqual(outcome, .ran(false))
         guard case .result(let content) = flow.session.state else { return XCTFail("expected the result panel") }
         XCTAssertTrue(content.isError)
         XCTAssertTrue(content.text.contains("broken"))
         flow.handle(.escape)
-        let outcome = await run.value
-        XCTAssertEqual(outcome, .ran(succeeded: false))
+        XCTAssertFalse(flow.isOpen)
     }
 
     func testAMissingMicroAppShowsAnErrorAndNeverRuns() async throws {
         let catalog = try store([:]).load()
         let flow = flow(catalog, approvals: try approvals(approving: catalog))
         flow.folderDisplay = { "~/micro" }
-        let (outcome, message) = await finish(flow) { await flow.run(id: "nothing") }
+        let (outcome, message) = await finish(flow, .id("nothing"))
         XCTAssertTrue(message.contains("`nothing` not found in ~/micro"), message)
         XCTAssertEqual(outcome, .notRun)
     }
@@ -233,7 +259,7 @@ final class MicroAppFlowTests: XCTestCase {
     func testABrokenFileShowsItsOwnErrors() async throws {
         let catalog = try store(["bad.yaml": "format: nope\n"]).load()
         let flow = flow(catalog, approvals: try approvals(approving: catalog))
-        let (outcome, message) = await finish(flow) { await flow.run(file: "bad.yaml") }
+        let (outcome, message) = await finish(flow, .file("bad.yaml"))
         XCTAssertTrue(message.contains("bad.yaml"), message)
         XCTAssertEqual(outcome, .notRun)
     }
@@ -241,41 +267,68 @@ final class MicroAppFlowTests: XCTestCase {
     func testAStartClosesTheOpenFlowWhichEndsWithItsOwnOutcome() async throws {
         let catalog = try store(["failing.yaml": Self.failing, "upper.yaml": Self.upper]).load()
         let flow = flow(catalog, approvals: try approvals(approving: catalog))
-        let first = Task { await flow.run(id: "failing") }
-        await waitForResult(flow)
+        let first = await flow.run(.id("failing"))
+        guard case .result(let content) = flow.session.state else { return XCTFail("expected the first result") }
+        XCTAssertTrue(content.isError)
         pasteboard.clearContents()
         pasteboard.setString("abc", forType: .string)
-        let second = await flow.run(id: "upper")
-        XCTAssertEqual(second, .ran(succeeded: true))
-        let firstOutcome = await first.value
-        XCTAssertEqual(firstOutcome, .ran(succeeded: false))
+        let second = await flow.run(.id("upper"))
+        XCTAssertEqual(second, .ran(true))
+        XCTAssertEqual(first, .ran(false))
+        XCTAssertFalse(flow.isOpen)
+        XCTAssertEqual(pasteboard.string(forType: .string), "ABC")
     }
 
     // MARK: The gate and the menu
 
+    /// The gate holds its runner weakly. Route it to the isolated flow instead of starting the global launcher.
+    @MainActor
+    private final class MenuRunner: MicroAppRunning {
+        let flow: MicroAppFlowController
+        init(_ flow: MicroAppFlowController) { self.flow = flow }
+
+        func run(id: String, path: [String]) async -> MicroAppOutcome { await run(.id(id)) }
+        func run(file: String) async -> MicroAppOutcome { await run(.file(file)) }
+
+        private func run(_ start: LaunchaMicroStart) async -> MicroAppOutcome {
+            switch await flow.run(start) {
+            case .notRun: .notRun
+            case .ran(let succeeded): .ran(succeeded: succeeded)
+            }
+        }
+    }
+
+    private func menu(_ catalog: MicroAppCatalog) throws -> (ApprovalGate, MicroAppFlowController) {
+        let gate = ApprovalGate(store: try approvals(approving: catalog))
+        let flow = flow(catalog, approvals: gate.store)
+        menuRunner = MenuRunner(flow)
+        gate.microApps = menuRunner
+        return (gate, flow)
+    }
+
     func testAMicroAppItemRunsThroughTheGateAndCountsOnlyWhenItRan() async throws {
         let catalog = try store(["upper.yaml": Self.upper, "failing.yaml": Self.failing]).load()
-        let flow = flow(catalog, approvals: try approvals(approving: catalog))
-        let gate = flow.gate
+        let (gate, flow) = try menu(catalog)
 
         pasteboard.clearContents()
         pasteboard.setString("x", forType: .string)
-        let ran = await gate.run(MenuItem(key: "u", title: "Upper", action: "micro://upper"), path: [])
+        let item = MenuItem(key: "u", title: "Upper", action: "micro://upper")
+        XCTAssertTrue(gate.pendingCode(for: [item], path: []).isEmpty)
+        let ran = await gate.run(item, path: [])
         XCTAssertTrue(ran)
         XCTAssertEqual(pasteboard.string(forType: .string), "X")
 
-        let failing = Task { await gate.run(MenuItem(key: "f", title: "Fails", action: "micro://failing"), path: []) }
-        await waitForResult(flow)
-        flow.handle(.escape)
-        let failingRan = await failing.value
+        let failingRan = await gate.run(MenuItem(key: "f", title: "Fails", action: "micro://failing"), path: [])
         XCTAssertFalse(failingRan)
+        guard case .result(let content) = flow.session.state else { return XCTFail("expected the failure panel") }
+        XCTAssertTrue(content.isError)
+        flow.handle(.escape)
     }
 
     func testABatchRunsItsMicroAppsOneAfterAnother() async throws {
-        let second = Self.upper.replacingOccurrences(of: "tr a-z A-Z", with: "tr A-Z a-z; printf !")
+        let second = Self.upper.replacingOccurrences(of: "tr a-z A-Z", with: "tr -d a-z | tr A-Z a-z; printf !")
         let catalog = try store(["upper.yaml": Self.upper, "lower.yaml": second]).load()
-        let flow = flow(catalog, approvals: try approvals(approving: catalog))
-        let gate = flow.gate
+        let (gate, _) = try menu(catalog)
         pasteboard.clearContents()
         pasteboard.setString("MiXeD", forType: .string)
         let ran = await gate.runBatch([MenuItem(key: "1", title: "Upper", action: "micro://upper"),
@@ -434,56 +487,47 @@ final class LaunchaMicroAppTests: XCTestCase {
                               ("bad.yaml", "format: nope\n")])
     }
 
-    private func model() -> LaunchaModel {
+    private final class Opener: LaunchaOpening {
+        var revealed: URL?
+        func openApp(at url: URL, name: String) async -> LaunchOutcome { .failed }
+        func openFile(_ url: URL, name: String) async -> LaunchOutcome { .failed }
+        func reveal(_ url: URL) -> LaunchOutcome {
+            revealed = url
+            return .revealed
+        }
+    }
+
+    private func model(opener: Opener? = nil) -> LaunchaModel {
         let home = directory!
         let apps = home.appendingPathComponent("Applications")
         try? FileManager.default.createDirectory(at: apps, withIntermediateDirectories: true)
-        return LaunchaModel(historyStore: LaunchaHistoryStore(url: home.appendingPathComponent("history.json")),
-                            consent: LaunchaConsentStore(url: home.appendingPathComponent("consent.json")), home: home) { policy in
-            LaunchaModel.Services(index: LaunchaAppIndex(home: home, protectedFolders: policy, roots: [apps]),
-                                  spotlight: LaunchaSpotlight(home: home, protectedFolders: policy, debounce: .zero) { _ in [] })
-        }
+        return LaunchaModel(
+            opener: opener ?? Opener(), historyStore: LaunchaHistoryStore(url: home.appendingPathComponent("history.json")),
+            consent: LaunchaConsentStore(url: home.appendingPathComponent("consent.json")), home: home,
+            makeServices: { policy in
+                LaunchaModel.Services(index: LaunchaAppIndex(home: home, protectedFolders: policy, roots: [apps]),
+                                      spotlight: LaunchaSpotlight(home: home, protectedFolders: policy, debounce: .zero) { _ in [] })
+            })
     }
 
-    /// A launcha controller that starts micro-apps through a real flow with every one approved.
-    private func controller(_ model: LaunchaModel, catalog: MicroAppCatalog) throws -> (LaunchaController, MicroAppFlowController) {
-        let approvals = ApprovalStore(url: directory.appendingPathComponent("approvals.json"))
+    private func connect(_ model: LaunchaModel, catalog: MicroAppCatalog) throws -> MicroAppFlowController {
+        let approvals = MicroAppApprovalStore(url: directory.appendingPathComponent("micro-approvals.json"))
         for entry in catalog.entries {
-            if let app = entry.app { try approvals.approveMicro(id: app.id, hash: entry.contentHash) }
+            if let app = entry.app { try approvals.approve(id: app.id, hash: entry.contentHash) }
         }
         var runner = MicroAppRunner()
         runner.path = { "/usr/bin:/bin:/usr/sbin:/sbin" }
+        runner.environment = [:]
         runner.workingDirectory = directory.path
-        let flow = MicroAppFlowController(gate: ApprovalGate(store: approvals),
+        let flow = MicroAppFlowController(approvals: approvals,
                                           values: MicroAppValueStore(url: directory.appendingPathComponent("values.json")),
-                                          runner: runner, pasteboard: pasteboard, presentsWindow: false, frontmost: { nil })
+                                          runner: runner, pasteboard: pasteboard, presentsWindow: false, frontmost: { nil },
+                                          linkNotice: MicroAppLinkNoticeStore(url: directory.appendingPathComponent("notice.json")))
         flow.setCatalog(catalog)
         addTeardownBlock { @MainActor in flow.close() }
-        let controller = LaunchaController(model: model)
-        controller.onStartMicro = { [weak flow] start in
-            guard let flow else { return .notRun }
-            switch start {
-            case .id(let id): return await flow.run(id: id)
-            case .file(let file): return await flow.run(file: file)
-            }
-        }
-        return (controller, flow)
-    }
-
-    /// Carries out `choice` to its end; an error panel is closed with Esc, an error toast ends at once.
-    private func perform(_ choice: LaunchaChoice, on controller: LaunchaController, flow: MicroAppFlowController) async {
-        var toasted = false
-        flow.onToast = { _ in toasted = true }
-        let task = Task { await controller.perform(choice) }
-        let deadline = Date().addingTimeInterval(10)
-        while Date() < deadline, !toasted {
-            if case .result = flow.session.state {
-                flow.handle(.escape)
-                break
-            }
-            try? await Task.sleep(nanoseconds: 20_000_000)
-        }
-        await task.value
+        model.setMicroApps(catalog.launchaCandidates(bindings: []), folder: directory)
+        model.onStartMicro = { start in await flow.run(start) }
+        return flow
     }
 
     private func count(_ model: LaunchaModel, _ id: String) async -> Int {
@@ -506,36 +550,77 @@ final class LaunchaMicroAppTests: XCTestCase {
         XCTAssertFalse(model.rows.contains { $0.isMicro })
     }
 
-    func testChoosingAMicroAppStartsItAndRevealShowsItsFile() {
-        let model = model()
-        model.setMicroApps(catalog().launchaCandidates(bindings: []), folder: directory)
+    func testChoosingAMicroAppStartsItAndRevealShowsItsFile() async throws {
+        let opener = Opener()
+        let model = model(opener: opener)
+        defer { model.close() }
+        let flow = try connect(model, catalog: catalog())
+        let file = directory.appendingPathComponent("upper.yaml")
+        pasteboard.clearContents()
+        pasteboard.setString("start", forType: .string)
         model.open()
         model.query = "upper"
-        XCTAssertEqual(model.activateSelection(), .startMicro(.id("upper"), candidateID: "micro:upper"))
+        XCTAssertEqual(model.selectedRow?.id, "micro:upper")
+        XCTAssertEqual(model.selectedRow?.kind, .micro(file: file, start: .id("upper"), isWorking: true))
+        let started = await model.activateSelection()
+        XCTAssertEqual(started, .opened)
+        XCTAssertEqual(pasteboard.string(forType: .string), "START")
+        XCTAssertNil(opener.revealed)
+
+        pasteboard.clearContents()
+        pasteboard.setString("reveal", forType: .string)
         model.open()
         model.query = "upper"
-        XCTAssertEqual(model.activateSelection(reveal: true), .reveal(directory.appendingPathComponent("upper.yaml")))
+        let revealed = await model.activateSelection(reveal: true)
+        XCTAssertEqual(revealed, .revealed)
+        XCTAssertEqual(opener.revealed, file)
+        XCTAssertEqual(pasteboard.string(forType: .string), "reveal")
+        XCTAssertFalse(flow.isOpen)
+        let launches = await count(model, "micro:upper")
+        XCTAssertEqual(launches, 1)
     }
 
     func testAStartCountsOnlyWhenTheMicroAppRan() async throws {
         let model = model()
-        let catalog = catalog()
-        let (controller, flow) = try controller(model, catalog: catalog)
+        defer { model.close() }
+        let flow = try connect(model, catalog: catalog())
 
         pasteboard.clearContents()
         pasteboard.setString("abc", forType: .string)
-        await controller.perform(.startMicro(.id("upper"), candidateID: "micro:upper"))
+        model.open()
+        model.query = "upper"
+        let success = await model.activateSelection()
+        XCTAssertEqual(success, .opened)
         XCTAssertEqual(pasteboard.string(forType: .string), "ABC")
         let ran = await count(model, "micro:upper")
         XCTAssertEqual(ran, 1)
 
-        // A failed run shows its error; the start ends when that is closed, and is not counted.
-        await perform(.startMicro(.id("failing"), candidateID: "micro:failing"), on: controller, flow: flow)
+        model.open()
+        model.query = "Always fails"
+        XCTAssertEqual(model.selectedRow?.id, "micro:failing")
+        let failure = await model.activateSelection()
+        XCTAssertEqual(failure, .failed)
+        guard case .result(let content) = flow.session.state else { return XCTFail("expected the failure panel") }
+        XCTAssertTrue(content.isError)
+        XCTAssertTrue(content.notes.contains("exit 3"))
+        flow.handle(.escape)
         let failed = await count(model, "micro:failing")
         XCTAssertEqual(failed, 0)
 
         // A broken file shows its errors and is not counted either.
-        await perform(.startMicro(.file("bad.yaml"), candidateID: "micro-file:bad.yaml"), on: controller, flow: flow)
+        var message: String?
+        flow.onToast = { message = $0 }
+        model.open()
+        model.query = "bad"
+        XCTAssertEqual(model.selectedRow?.id, "micro-file:bad.yaml")
+        let broken = await model.activateSelection()
+        XCTAssertEqual(broken, .failed)
+        if case .result(let error) = flow.session.state {
+            XCTAssertTrue(error.isError)
+            message = error.text
+            flow.handle(.escape)
+        }
+        XCTAssertTrue(try XCTUnwrap(message).contains("bad.yaml"))
         let brokenCount = await count(model, "micro-file:bad.yaml")
         XCTAssertEqual(brokenCount, 0)
     }

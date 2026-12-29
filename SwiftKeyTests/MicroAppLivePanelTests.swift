@@ -2,7 +2,7 @@
 import AppKit
 import XCTest
 import SwiftKeyCore
-@testable import SwiftKey
+@testable import SwiftKeyLauncher
 
 /// The working panel of a steps micro-app: it names the running step and shows the output of the
 /// last step while it comes. The real panel is built but never shown, with a private pasteboard.
@@ -29,8 +29,8 @@ final class MicroAppLivePanelTests: XCTestCase {
         let catalog = MicroAppCatalog.load([("live.yaml", text)])
         let entry = try XCTUnwrap(catalog.entries.first)
         XCTAssertEqual(entry.issues, [])
-        let approvals = ApprovalStore(url: directory.appendingPathComponent("approvals.json"))
-        try approvals.approveMicro(id: "live", hash: entry.contentHash)
+        let approvals = MicroAppApprovalStore(url: directory.appendingPathComponent("approvals.json"))
+        try approvals.approve(id: "live", hash: entry.contentHash)
 
         var runner = MicroAppRunner()
         runner.path = { "/usr/bin:/bin:/usr/sbin:/sbin" }
@@ -38,12 +38,14 @@ final class MicroAppLivePanelTests: XCTestCase {
         runner.workingDirectory = directory.path
         let pasteboard = NSPasteboard(name: NSPasteboard.Name("com.ameba.SwiftKey.tests." + UUID().uuidString))
         addTeardownBlock { @MainActor in pasteboard.releaseGlobally() }
-        let flow = MicroAppFlowController(gate: ApprovalGate(store: approvals),
+        let flow = MicroAppFlowController(approvals: approvals,
                                           values: MicroAppValueStore(url: directory.appendingPathComponent("values.json")),
-                                          runner: runner, pasteboard: pasteboard, presentsWindow: false, frontmost: { nil })
+                                          runner: runner, pasteboard: pasteboard, presentsWindow: false, frontmost: { nil },
+                                          linkNotice: MicroAppLinkNoticeStore(url: directory.appendingPathComponent("links.json")))
+        flow.runningPanelDelay = .zero
         addTeardownBlock { @MainActor in flow.close() }
         flow.setCatalog(catalog)
-        let run = Task { await flow.run(id: "live") }
+        let run = Task { await flow.run(.id("live")) }
 
         // While the last step sleeps, the panel shows its first line and the step label.
         var live: MicroAppRunProgress?
@@ -56,6 +58,7 @@ final class MicroAppLivePanelTests: XCTestCase {
         XCTAssertEqual(progress.label, "Step 2 of 2 · command")
         XCTAssertFalse(progress.liveOutput?.contains("two") == true)
         guard case .working = flow.session.state else { return XCTFail("expected the working panel") }
+        XCTAssertTrue(flow.workingCardShown)
         let panel = try XCTUnwrap(flow.flowPanel)
         panel.contentView?.layoutSubtreeIfNeeded()
         try await Task.sleep(nanoseconds: 50_000_000)
@@ -78,6 +81,6 @@ final class MicroAppLivePanelTests: XCTestCase {
         XCTAssertEqual(pasteboard.string(forType: .string), "start\none\ntwo")
         flow.handle(.escape)
         let outcome = await run.value
-        XCTAssertEqual(outcome, .ran(succeeded: true))
+        XCTAssertEqual(outcome, .ran(true))
     }
 }

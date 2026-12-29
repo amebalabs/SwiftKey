@@ -732,6 +732,7 @@ final class LaunchaModel {
     }
 
     private func wireSpotlight() {
+        services.spotlight.layoutSwap = fileLayoutSwap
         services.spotlight.searchesICloudDrive = searchesICloudDrive
         services.spotlight.ignore = fileIgnore
         services.spotlight.onChange = { [weak self] state in
@@ -793,13 +794,13 @@ final class LaunchaModel {
         } else if spotlightQuery != nil {
             stopSpotlight()
         }
-        // A calculation or a conversion comes first, above the apps or files that match the same text.
-        if calculator, let value = Calculator.evaluate(trimmed) {
-            nextRows.insert(LaunchaRow(id: LaunchaRow.calculationID, kind: .calculation(value: value), name: value,
-                                       detail: "Return copies the result"), at: 0)
-        } else if converter, let result = Converter.evaluate(trimmed) {
+        // ISO date differences also parse as a sequence of integer subtractions.
+        if converter, let result = Converter.evaluate(trimmed) {
             nextRows.insert(LaunchaRow(id: LaunchaRow.calculationID, kind: .calculation(value: result.value),
                                        name: result.display, detail: result.detail), at: 0)
+        } else if calculator, let value = Calculator.evaluate(trimmed) {
+            nextRows.insert(LaunchaRow(id: LaunchaRow.calculationID, kind: .calculation(value: value), name: value,
+                                       detail: "Return copies the result"), at: 0)
         }
         if rows != nextRows {
             rows = nextRows

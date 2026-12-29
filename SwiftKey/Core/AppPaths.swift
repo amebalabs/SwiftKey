@@ -7,7 +7,7 @@ import Foundation
 /// `/path/config.yaml.micro/`, and keeps settings in their own defaults suite. Tests and agents
 /// then never touch the person's config, data or preferences.
 ///
-/// Only debug builds and test runs follow `SWIFTKEY_CONFIG`: in a release build, a config named
+/// Only debug builds follow `SWIFTKEY_CONFIG`: in a release build, a config named
 /// from outside could bring its own approvals. Unit tests without the variable get a config of
 /// their own in a new temporary folder, so they never reach the person's files or preferences.
 struct AppPaths {
@@ -15,7 +15,10 @@ struct AppPaths {
     /// Set by XCTest in the process that hosts unit tests.
     static let testEnvironmentKey = "XCTestConfigurationFilePath"
 
-    /// True in debug builds; release builds ignore `SWIFTKEY_CONFIG` outside test runs.
+    static let isHostingTests = ProcessInfo.processInfo.environment[testEnvironmentKey] != nil
+        && (isDebugBuild || NSClassFromString("XCTestCase") != nil)
+
+    /// Release builds never accept a configuration or approvals path from the environment.
     #if DEBUG
     static let isDebugBuild = true
     #else
@@ -26,7 +29,7 @@ struct AppPaths {
     static let current: AppPaths = {
         let paths = AppPaths()
         if paths.ignoredOverride {
-            AppLogger.config.notice("SWIFTKEY_CONFIG is ignored: only debug builds and tests follow it")
+            AppLogger.config.notice("SWIFTKEY_CONFIG is ignored: only debug builds follow it")
         }
         return paths
     }()
@@ -43,9 +46,9 @@ struct AppPaths {
     init(environment: [String: String] = ProcessInfo.processInfo.environment,
          home: URL = FileManager.default.homeDirectoryForCurrentUser,
          isDebugBuild: Bool = AppPaths.isDebugBuild) {
-        let isTestRun = environment[Self.testEnvironmentKey] != nil
+        let isTestRun = environment[Self.testEnvironmentKey] != nil && (isDebugBuild || Self.isHostingTests)
         let value = environment[Self.environmentKey].flatMap { $0.isEmpty ? nil : $0 }
-        if let value, isDebugBuild || isTestRun {
+        if let value, isDebugBuild {
             configOverride = URL(fileURLWithPath: (value as NSString).expandingTildeInPath)
         } else if isTestRun {
             configOverride = FileManager.default.temporaryDirectory
@@ -55,7 +58,7 @@ struct AppPaths {
         } else {
             configOverride = nil
         }
-        ignoredOverride = value != nil && !(isDebugBuild || isTestRun)
+        ignoredOverride = value != nil && !isDebugBuild
         self.home = home
     }
 

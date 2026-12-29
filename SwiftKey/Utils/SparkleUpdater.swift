@@ -17,6 +17,7 @@ final class SparkleUpdater: ObservableObject {
             updaterDelegate: nil,
             userDriverDelegate: nil
         )
+        guard !AppPaths.isHostingTests else { return }
         controller.updater.clearFeedURLFromUserDefaults()
         controller.updater.publisher(for: \.canCheckForUpdates)
             .assign(to: &$canCheckForUpdates)
@@ -30,6 +31,7 @@ final class SparkleUpdater: ObservableObject {
     }
 
     func configureFeedURLs() {
+        guard !AppPaths.isHostingTests else { return }
         let defaults = UserDefaults.standard
         let isBetaEnabled = defaults.bool(forKey: "EnableBetaUpdates")
 

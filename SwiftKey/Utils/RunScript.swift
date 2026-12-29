@@ -178,47 +178,33 @@ private extension Process {
         let errorPipe = Pipe()
         standardError = errorPipe
 
-        // Both pipes are drained while the command runs, so a command with a lot of output never
-        // blocks on a full pipe; the termination handler then resumes exactly once.
+        // A background job may inherit the shell's pipes. Don't wait for it to exit.
+        let output = try PipeDrain(outputPipe.fileHandleForReading)
+        let errors = try PipeDrain(errorPipe.fileHandleForReading)
         return try await withCheckedThrowingContinuation { continuation in
-            let drained = DispatchGroup()
-            let output = PipeDrain(), errors = PipeDrain()
-            for (pipe, drain) in [(outputPipe, output), (errorPipe, errors)] {
-                drained.enter()
-                DispatchQueue.global(qos: .userInitiated).async {
-                    drain.data = pipe.fileHandleForReading.readDataToEndOfFile()
-                    drained.leave()
-                }
-            }
-
             terminationHandler = { process in
-                drained.notify(queue: .global(qos: .userInitiated)) {
-                    let outputData = output.data
-                    let errorData = errors.data
-                    if process.terminationStatus != 0 {
-                        let errorMessage = String(data: errorData, encoding: .utf8) ?? "Unknown error"
-                        logger.error("Command failed with status \(process.terminationStatus): \(errorMessage)")
-                        continuation.resume(throwing: ShellOutError(
-                            terminationStatus: process.terminationStatus,
-                            errorData: errorData,
-                            outputData: outputData
-                        ))
-                    } else {
-                        let out = String(data: outputData, encoding: .utf8) ?? ""
-                        let err = String(data: errorData, encoding: .utf8)
-                        continuation.resume(returning: (out: out, err: err))
-                    }
+                let outputData = output.finish()
+                let errorData = errors.finish()
+                if process.terminationStatus != 0 {
+                    let errorMessage = String(data: errorData, encoding: .utf8) ?? "Unknown error"
+                    logger.error("Command failed with status \(process.terminationStatus): \(errorMessage)")
+                    continuation.resume(throwing: ShellOutError(
+                        terminationStatus: process.terminationStatus,
+                        errorData: errorData,
+                        outputData: outputData
+                    ))
+                } else {
+                    let out = String(data: outputData, encoding: .utf8) ?? ""
+                    let err = String(data: errorData, encoding: .utf8)
+                    continuation.resume(returning: (out: out, err: err))
                 }
             }
-
             do {
                 try run()
             } catch {
-                // The command never started: no termination handler will run. Close the pipes so
-                // the drains end.
                 terminationHandler = nil
-                try? outputPipe.fileHandleForWriting.close()
-                try? errorPipe.fileHandleForWriting.close()
+                _ = output.finish()
+                _ = errors.finish()
                 logger.error("Failed to run command: \(error.localizedDescription)")
                 continuation.resume(throwing: error)
             }
@@ -361,12 +347,47 @@ private extension Data {
     }
 }
 
-/// The bytes one pipe gave, written by its reading thread and read after it finished.
+/// Serialize reads with the final drain after shell exit. The dispatch source retains
+/// the handle until cancellation, so a queued event never reads a reused descriptor.
 private final class PipeDrain: @unchecked Sendable {
-    private let lock = NSLock()
+    private let queue = DispatchQueue(label: "com.ameba.SwiftKey.pipe")
+    private let source: DispatchSourceRead
+    private let fd: Int32
     private var bytes = Data()
-    var data: Data {
-        get { lock.withLock { bytes } }
-        set { lock.withLock { bytes = newValue } }
+
+    init(_ handle: FileHandle) throws {
+        fd = handle.fileDescriptor
+        let flags = fcntl(fd, F_GETFL)
+        guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+        source.setEventHandler { [weak self] in self?.drain() }
+        source.setCancelHandler { try? handle.close() }
+        source.activate()
+    }
+
+    deinit { source.cancel() }
+
+    private func drain() {
+        guard !source.isCancelled else { return }
+        var buffer = [UInt8](repeating: 0, count: 65536)
+        // More than a full Darwin pipe, but finite even with a continuous writer.
+        for _ in 0..<4 {
+            let n = read(fd, &buffer, buffer.count)
+            guard n > 0 else {
+                if n == 0 { source.cancel() }
+                return
+            }
+            bytes.append(contentsOf: buffer.prefix(n))
+        }
+    }
+
+    func finish() -> Data {
+        queue.sync {
+            drain()
+            source.cancel()
+            return bytes
+        }
     }
 }

@@ -25,7 +25,8 @@ The person asks in plain words, for example:
 | Micro-app format | `/Applications/SwiftKey.app/Contents/Resources/FORMAT.md` |
 
 The person can choose another config file in SwiftKey Settings › Menu Editor,
-which shows the file in use. With `SWIFTKEY_CONFIG=/path/x.yaml` set, the config
+which shows the file in use. Release builds ignore `SWIFTKEY_CONFIG`.
+In a debug build with `SWIFTKEY_CONFIG=/path/x.yaml` set, the config
 is that file, the micro-apps are in `/path/x.yaml.micro/` and the log is
 `/path/x.yaml.micro-errors.log`.
 
