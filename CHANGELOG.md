@@ -1,27 +1,21 @@
-# Unreleased
+# v1.5.0 (2026-12-29)
 
-## New Features
+# Flying Fig
 
-- launcha: search the menu, apps and files by name, with a built-in calculator; open it by pressing the main hotkey twice, with its own hotkey or with `swiftkey://launcha`
-- Micro-apps: small YAML tools of shell, Python, HTTP and AI steps, bound with `micro://`, plus the `swiftkey-micro` console tool
-- Any key can be the main hotkey, alone or with modifiers, such as `Home` or `F13`
-- Show menu after: keys typed faster than the delay run without the menu appearing
-- Keys work with any keyboard layout, with the local letter shown as a hint
-- Named keys `space`, `return` and `f1`–`f20`; `Delete` goes back one level
-- `launch://` accepts a bundle identifier
-- Copy Prompt for Agent in Settings, and a guide for coding agents inside the app
-- `SWIFTKEY_CONFIG` starts SwiftKey with a separate config, data and settings
+## v1.5.0
 
-## Security
+- Press the main hotkey twice to search apps, menu items and files, calculate or convert units. You can now use a single key such as F13 and finish a sequence before the menu appears.
+- Record key sequences and edit groups in the redesigned menu editor. Search Settings for shortcuts, appearance and tools.
+- Open Clipboard History, My Schedule, Emoji & Symbols, Chat and Switch Window from the menu bar. Clipboard capture is off by default.
+- Run YAML micro-apps from the menu or with the bundled `swiftkey-micro` command-line tool.
 
-- `shell://` commands, `dynamic://` scripts and micro-apps run only after you approve their exact text
-- Deep links to commands only open the menu at them; running still needs a key press
-- The command blocklist is replaced by approvals
+## Before upgrading
 
-## Bug Fixes
-
-- Shell commands no longer hang when their process exits before SwiftKey waits for it
-- `Esc`, `Space` and function keys now work in the menu bar style
+- SwiftKey asks for approval the first time you run an existing shell command, dynamic menu or micro-app, and again when it changes. Review the text before approving it.
+- Deep links to code-running items now open the menu and wait for a key press. Quote paths containing spaces in `dynamic://` commands.
+- If an older item hotkey stops working, check its modifier and key names in the YAML file. Correct invalid bindings there and reload before saving in the editor.
+- Optional clipboard link previews connect directly to verified public addresses. They may be unavailable on networks that require a proxy or DNS64 translation.
+- Requires macOS 15 or later. Supports Apple silicon and Intel Macs.
 
 # v1.4.0 (2025-06-30)
 
