@@ -369,23 +369,31 @@ private final class PipeDrain: @unchecked Sendable {
 
     deinit { source.cancel() }
 
-    private func drain() {
+    private func drain(limit: Int = 256 * 1024) {
         guard !source.isCancelled else { return }
+        var remaining = limit
         var buffer = [UInt8](repeating: 0, count: 65536)
-        // More than a full Darwin pipe, but finite even with a continuous writer.
-        for _ in 0..<4 {
-            let n = read(fd, &buffer, buffer.count)
+        while remaining > 0 {
+            let n = read(fd, &buffer, min(remaining, buffer.count))
+            if n < 0 && errno == EINTR { continue }
             guard n > 0 else {
                 if n == 0 { source.cancel() }
                 return
             }
             bytes.append(contentsOf: buffer.prefix(n))
+            remaining -= n
         }
     }
 
     func finish() -> Data {
         queue.sync {
-            drain()
+            // Darwin reports the unread pipe bytes in st_size. Snapshot them at shell
+            // exit so even a continuously writing background job cannot delay completion.
+            if !source.isCancelled {
+                var info = stat()
+                if fstat(fd, &info) == 0 { drain(limit: Int(info.st_size)) }
+                else { drain() }
+            }
             source.cancel()
             return bytes
         }

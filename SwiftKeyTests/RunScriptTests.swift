@@ -36,6 +36,14 @@ final class RunScriptTests: XCTestCase {
         }
     }
 
+    func testLargeFinalWritesAreNotTruncatedAtShellExit() {
+        bounded {
+            let result = try? await runScript(to: "head -c 2097152 /dev/zero; head -c 1048576 /dev/zero >&2")
+            XCTAssertEqual(result?.out.utf8.count, 2_097_152)
+            XCTAssertEqual(result?.err?.utf8.count, 1_048_576)
+        }
+    }
+
     func testAFailingCommandThrowsWithItsStatus() {
         bounded {
             do {

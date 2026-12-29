@@ -33,7 +33,7 @@ jobs:
   build:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: macos-26-intel
-    timeout-minutes: 30
+    timeout-minutes: 45
     outputs:
       build_number: ${{ steps.get_versions.outputs.BUILD_NUMBER }}
     steps:
@@ -71,8 +71,8 @@ jobs:
           echo "IS_RELEASE: ${IS_RELEASE}"
 
       # LiveModelServer requires an Apple Intelligence model on a physical Mac.
-      - name: Test core and launcher
-        run: swift test --package-path Packages/SwiftKeyCore --filter 'SwiftKey(Core|Launcher)Tests'
+      - name: Test core, launcher and command runner
+        run: swift test --package-path Packages/SwiftKeyCore --filter 'SwiftKey(Core|Launcher)Tests|MicroAppRunnerTests'
 
       - name: Build Application
         env:
