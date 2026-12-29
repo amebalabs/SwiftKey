@@ -91,10 +91,12 @@ jobs:
 
       - name: Verify Universal Binary
         run: |
-          echo "Checking binary architectures..."
-          lipo "build/Build/Products/Release/${{ env.APP_NAME }}.app/Contents/MacOS/${{ env.APP_NAME }}" -verify_arch arm64 x86_64
-          echo "Checking the swiftkey-micro tool..."
-          lipo "build/Build/Products/Release/${{ env.APP_NAME }}.app/Contents/MacOS/swiftkey-micro" -verify_arch arm64 x86_64
+          cd "build/Build/Products/Release/${APP_NAME}.app/Contents/MacOS"
+          for binary in "$APP_NAME" swiftkey-micro; do
+            lipo -archs "$binary"
+            lipo "$binary" -verify_arch arm64
+            lipo "$binary" -verify_arch x86_64
+          done
       - name: Package App Bundle
         run: |
           cd build/Build/Products/Release
