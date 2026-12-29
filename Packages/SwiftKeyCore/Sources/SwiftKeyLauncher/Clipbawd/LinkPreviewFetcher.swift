@@ -14,13 +14,25 @@ final class LinkPreviewFetcher: Sendable {
     static let iconLimit = 256 * 1024
     static let timeout: TimeInterval = 6
 
+    // getaddrinfo cannot be interrupted. Bound the number of blocked workers even if
+    // the system resolver hangs while new links are copied.
+    private static let workers: OperationQueue = {
+        let queue = OperationQueue()
+        queue.qualityOfService = .utility
+        queue.maxConcurrentOperationCount = 4
+        return queue
+    }()
+
+    private let requestTimeout: TimeInterval
     private let resolve: @Sendable (String) -> [String]
     private let run: @Sendable (ChildProcessRequest, ChildProcessCancel) -> ChildProcessOutcome
 
-    init(resolve: @escaping @Sendable (String) -> [String] = { LinkPreviewFetcher.addresses($0) },
+    init(requestTimeout: TimeInterval = LinkPreviewFetcher.timeout * 2,
+         resolve: @escaping @Sendable (String) -> [String] = { LinkPreviewFetcher.addresses($0) },
          run: @escaping @Sendable (ChildProcessRequest, ChildProcessCancel) -> ChildProcessOutcome = {
              ChildProcess.runBlocking($0, cancel: $1)
          }) {
+        self.requestTimeout = requestTimeout
         self.resolve = resolve
         self.run = run
     }
@@ -57,21 +69,11 @@ final class LinkPreviewFetcher: Sendable {
     }
 
     private func load(_ url: URL, limit: Int, htmlLimit: Int) async throws -> (Data, HTTPURLResponse) {
-        let deadline = Date().addingTimeInterval(Self.timeout * 2)
+        let deadline = Date().addingTimeInterval(requestTimeout)
         var target = url
         for _ in 0...5 {
             try Task.checkCancellation()
-            let cancel = ChildProcessCancel()
-            // Both getaddrinfo and the process wait block. Neither belongs on the cooperative pool.
-            let (data, response) = try await withTaskCancellationHandler {
-                try await withCheckedThrowingContinuation { continuation in
-                    DispatchQueue.global(qos: .utility).async { [self, target] in
-                        continuation.resume(with: Result {
-                            try get(target, limit: limit, htmlLimit: htmlLimit, deadline: deadline, cancel: cancel)
-                        })
-                    }
-                }
-            } onCancel: { cancel.cancel() }
+            let (data, response) = try await fetch(target, limit: limit, htmlLimit: htmlLimit, deadline: deadline)
             try Task.checkCancellation()
             if (200..<300).contains(response.statusCode) { return (data, response) }
             guard [301, 302, 303, 307, 308].contains(response.statusCode),
@@ -85,14 +87,45 @@ final class LinkPreviewFetcher: Sendable {
         throw URLError(.httpTooManyRedirects)
     }
 
+    /// Wake the caller on timeout or cancellation without waiting for a blocked resolver.
+    /// A late worker sees the cancellation before spawning curl and its result is discarded.
+    private func fetch(_ url: URL, limit: Int, htmlLimit: Int, deadline: Date) async throws -> (Data, HTTPURLResponse) {
+        let cancel = ChildProcessCancel()
+        let (stream, result) = AsyncThrowingStream<(Data, HTTPURLResponse), Error>.makeStream()
+        let timeout = DispatchWorkItem {
+            cancel.cancel()
+            result.finish(throwing: URLError(.timedOut))
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + max(0, deadline.timeIntervalSinceNow), execute: timeout)
+        defer {
+            timeout.cancel()
+            cancel.cancel()
+        }
+        Self.workers.addOperation { [self] in
+            do {
+                result.yield(try get(url, limit: limit, htmlLimit: htmlLimit, deadline: deadline, cancel: cancel))
+                result.finish()
+            } catch {
+                result.finish(throwing: error)
+            }
+        }
+        var iterator = stream.makeAsyncIterator()
+        guard let response = try await iterator.next() else { throw CancellationError() }
+        return response
+    }
+
     private func get(_ url: URL, limit: Int, htmlLimit: Int, deadline: Date,
                      cancel: ChildProcessCancel) throws -> (Data, HTTPURLResponse) {
         guard !cancel.isCancelled else { throw CancellationError() }
         guard deadline.timeIntervalSinceNow > 0 else { throw URLError(.timedOut) }
         guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
               let scheme = parts.scheme?.lowercased(), scheme == "http" || scheme == "https",
-              let host = url.host(percentEncoded: true)?.lowercased(),
+              let rawHost = url.host(percentEncoded: true)?.lowercased(),
               parts.percentEncodedPath.isEmpty || parts.percentEncodedPath.hasPrefix("/") else { throw URLError(.badURL) }
+        let host = rawHost.hasSuffix(".") ? String(rawHost.dropLast()) : rawHost
+        guard ClipLinkPolicy.isPublicHost(host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))) else {
+            throw URLError(.badURL)
+        }
         let port = parts.port ?? (scheme == "https" ? 443 : 80)
         guard (1...65535).contains(port) else { throw URLError(.badURL) }
         var arguments = ["--disable", "--noproxy", "*", "--proto", "=http,https", "--globoff", "--silent",
@@ -117,9 +150,10 @@ final class LinkPreviewFetcher: Sendable {
                 if !cancel.isCancelled, transfer.shouldStop(after: chunk) { cancel.cancel() }
             })
         let outcome = run(request, cancel)
-        if outcome.end == .timedOut { throw URLError(.timedOut) }
-        guard let response = transfer.response,
-              outcome.end == .exited(0) || (outcome.end == .cancelled && transfer.stopped) else {
+        // Once we deliberately stop at a header or body limit, curl's exit may
+        // race cancellation. A real timeout or a failed partial transfer still fails.
+        if outcome.end == .timedOut && !transfer.stopped { throw URLError(.timedOut) }
+        guard let response = transfer.response, outcome.end == .exited(0) || transfer.stopped else {
             throw URLError(.badServerResponse)
         }
         if transfer.tooBig { throw FetchError(message: "Too big to preview.") }
@@ -226,7 +260,7 @@ final class LinkPreviewFetcher: Sendable {
               }) else { throw URLError(.badURL) }
         let addresses = resolve(host)
         guard !addresses.isEmpty, addresses.allSatisfy(Self.publicAddress) else {
-            throw FetchError(message: "The link points to a local network address.")
+            throw FetchError(message: "The link did not resolve exclusively to supported public addresses.")
         }
         let pins = addresses.map { $0.contains(":") ? "[\($0)]" : $0 }.joined(separator: ",")
         return "\(host):\(port):\(pins)"

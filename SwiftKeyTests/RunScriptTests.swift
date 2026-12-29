@@ -36,6 +36,13 @@ final class RunScriptTests: XCTestCase {
         }
     }
 
+    func testBackgroundWriterCannotHoldTheFinalDrainOpen() {
+        bounded(3) {
+            let result = try? await runScript(to: "printf ready; /usr/bin/yes &")
+            XCTAssertTrue(result?.out.hasPrefix("ready") == true)
+        }
+    }
+
     func testLargeFinalWritesAreNotTruncatedAtShellExit() {
         bounded {
             let result = try? await runScript(to: "head -c 2097152 /dev/zero; head -c 1048576 /dev/zero >&2")

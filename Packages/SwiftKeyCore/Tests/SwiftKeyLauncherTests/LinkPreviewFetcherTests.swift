@@ -103,6 +103,21 @@ final class LinkPreviewFetcherTests: XCTestCase {
         }
     }
 
+    func testAbsoluteDNSNameAndEarlyStopBeforeCurlExit() async {
+        let fetcher = LinkPreviewFetcher(resolve: { name in
+            XCTAssertEqual(name, "example.org")
+            return ["8.8.8.8"]
+        }, run: { request, cancel in
+            XCTAssertTrue(request.arguments.contains("example.org:443:8.8.8.8"))
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<title>OK</title><link rel=icon href='http://localhost/'>"
+            request.onStdout?(Data(head.utf8) + Data(repeating: 32, count: ClipHTMLHead.readLimit))
+            XCTAssertTrue(cancel.isCancelled)
+            return .init(end: .exited(23))
+        })
+        let result = await fetcher.preview(for: "https://example.org./")
+        XCTAssertEqual(result.title, "OK")
+    }
+
     func testPublicLiteralsNeedNoDNS() async {
         for link in ["http://8.8.8.8/", "https://[2606:4700:4700::1111]:8443/"] {
             let stub = Stub()
@@ -155,6 +170,22 @@ final class LinkPreviewFetcherTests: XCTestCase {
         XCTAssertEqual(image.stopped, [true])
     }
 
+    func testTimeoutReturnsWhileResolverIsBlocked() async {
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let fetcher = LinkPreviewFetcher(requestTimeout: 0.2, resolve: { _ in
+            _ = release.wait(timeout: .now() + 5)
+            return ["8.8.8.8"]
+        }, run: { _, _ in
+            XCTFail("A timed out lookup must not launch curl")
+            return .init(end: .cancelled)
+        })
+        let start = Date()
+        let preview = await fetcher.preview(for: "https://example.org/")
+        XCTAssertLessThan(Date().timeIntervalSince(start), 3)
+        XCTAssertEqual(preview.state, .failed(URLError(.timedOut).localizedDescription))
+    }
+
     func testCancellationDuringLookupOrTransfer() async {
         for duringDNS in [true, false] {
             let started = expectation(description: duringDNS ? "lookup started" : "curl started")
@@ -174,9 +205,11 @@ final class LinkPreviewFetcherTests: XCTestCase {
             })
             let task = Task { await fetcher.preview(for: "https://example.org/") }
             await fulfillment(of: [started], timeout: 3)
+            let start = Date()
             task.cancel()
-            release.signal()
             let result = await task.value
+            XCTAssertLessThan(Date().timeIntervalSince(start), 3)
+            release.signal()
             XCTAssertNotEqual(result.state, .done)
         }
     }

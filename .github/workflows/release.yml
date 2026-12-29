@@ -30,6 +30,18 @@ jobs:
       - name: Check release notes exist
         run: test -s "docs/release-notes/${GITHUB_REF_NAME}.md"
 
+  shell-tests:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - name: Test the app's shell runner
+        run: |
+          xcodebuild -scheme SwiftKey -configuration Debug -destination 'platform=macOS' \
+            -only-testing:SwiftKeyTests/RunScriptTests -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 60 test
+
   build:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: macos-26-intel
@@ -110,7 +122,7 @@ jobs:
 
   sign:
     if: github.event_name == 'push'
-    needs: build
+    needs: [build, shell-tests]
     runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v6
