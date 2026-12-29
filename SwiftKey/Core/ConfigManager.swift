@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import Foundation
 import os
+import SwiftKeyCore
 import Yams
 
 /// Manages loading, parsing, and updating configuration files
@@ -18,15 +19,21 @@ class ConfigManager: DependencyInjectable, ObservableObject {
     @Published private(set) var menuItems: [MenuItem] = []
     @Published private(set) var lastError: Error?
 
+    @MainActor private var loadedSource: (url: URL, text: String)?
+    @Published var launcherConfig = LauncherConfig()
     private var lastModificationDate: Date?
 
     // Dependencies - using non-optional since this is a required dependency
     private(set) var settingsStore: SettingsStore
 
+    /// A config file that wins over every other source; nil uses SWIFTKEY_CONFIG or the stored path.
+    private let configURL: URL?
+
     // Default initializer for container creation
-    init() {
+    init(configURL: URL? = nil) {
         // Default empty initialization, proper values will be set by injectDependencies
         self.settingsStore = SettingsStore()
+        self.configURL = configURL
     }
 
     func injectDependencies(_ container: DependencyContainer) {
@@ -132,6 +139,9 @@ class ConfigManager: DependencyInjectable, ObservableObject {
                     return .failure(.emptyConfiguration)
                 }
 
+                // Items with a key or hotkey SwiftKey cannot use are left out, not the whole config.
+                let config = loadableMenuItems(config)
+
                 // Validate the menu items structure
                 let validationResult = validateMenuItems(config)
                 switch validationResult {
@@ -150,7 +160,7 @@ class ConfigManager: DependencyInjectable, ObservableObject {
                             logger.debug("Menu item: '\(item.title)' with key '\(item.key)'")
                             if let action = item.action {
                                 logger.debug(" - Action: '\(action)'")
-                                if item.actionClosure == nil {
+                                if item.actionClosure == nil, item.microAppID == nil {
                                     logger.error(" - No action closure generated for action: '\(action)'")
                                 } else {
                                     logger.debug(" - Action closure successfully generated")
@@ -160,6 +170,7 @@ class ConfigManager: DependencyInjectable, ObservableObject {
                             }
                         }
 
+                        loadedSource = (configURL, yamlString)
                         menuItems = config // Update the @Published property
                         menuItemsSubject.send(config) // Explicitly send to subject
                         lastError = nil
@@ -307,10 +318,10 @@ class ConfigManager: DependencyInjectable, ObservableObject {
         .eraseToAnyPublisher()
     }
     
-    func saveConfiguration(_ items: [MenuItem]) -> AnyPublisher<Void, ConfigError> {
+    func saveConfiguration(_ items: [MenuItem], replacing original: [MenuItem]? = nil) -> AnyPublisher<Void, ConfigError> {
         Future { promise in
             Task {
-                let result = await self.saveMenuItems(items)
+                let result = await self.saveMenuItems(items, replacing: original)
                 switch result {
                 case .success:
                     promise(.success(()))
@@ -323,6 +334,7 @@ class ConfigManager: DependencyInjectable, ObservableObject {
     }
     
     func importSnippet(menuItems: [MenuItem], strategy: MergeStrategy) async throws {
+        let menuItems = loadableMenuItems(menuItems)
         // Validate the menu items
         let validationResult = await Task {
             validateMenuItems(menuItems)
@@ -337,19 +349,6 @@ class ConfigManager: DependencyInjectable, ObservableObject {
             throw validationError
         case .success:
             break
-        }
-
-        // Load the current configuration
-        guard let url = resolveConfigFileURL() else {
-            throw ConfigError.fileNotFound
-        }
-
-        logger.info("Creating backup of menu.yaml before importing snippet...")
-        let backupResult = createBackup(of: url)
-        if case let .failure(error) = backupResult {
-            logger.error("Failed to create backup before snippet import: \(error.localizedDescription)")
-        } else if case let .success(backupURL) = backupResult, let backupURL = backupURL {
-            logger.info("Successfully created backup at \(backupURL.path, privacy: .public) before importing snippet")
         }
 
         var currentConfig = self.menuItems
@@ -400,7 +399,7 @@ class ConfigManager: DependencyInjectable, ObservableObject {
 
             let dateFormatter = DateFormatter()
             dateFormatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
-            let timestamp = dateFormatter.string(from: Date())
+            let timestamp = dateFormatter.string(from: Date()) + "_" + UUID().uuidString
             let fileName = configURL.lastPathComponent
             let backupName = "\(fileName.replacingOccurrences(of: ".yaml", with: ""))_\(timestamp).yaml"
             let backupURL = backupDir.appendingPathComponent(backupName)
@@ -415,19 +414,16 @@ class ConfigManager: DependencyInjectable, ObservableObject {
         }
     }
 
-    func saveMenuItems(_ items: [MenuItem]) async -> Result<Void, ConfigError> {
+    @MainActor
+    func saveMenuItems(_ items: [MenuItem], replacing original: [MenuItem]? = nil) async -> Result<Void, ConfigError> {
         guard let url = resolveConfigFileURL() else {
             return .failure(ConfigError.fileNotFound)
         }
 
-        let backupResult = createBackup(of: url)
-        if case let .failure(error) = backupResult {
-            logger.warning("Failed to create backup: \(error.localizedDescription). Continuing with save.")
+        if let original, (try? createCleanYaml(from: original).get()) != (try? createCleanYaml(from: menuItems).get()) {
+            return .failure(.invalidYamlFormat(message: "This menu was updated while you were editing. Reload before saving.", line: 1, column: 1))
         }
-
-        let yamlResult = await Task {
-            createCleanYaml(from: items)
-        }.value
+        let yamlResult = createCleanYaml(from: items)
 
         // Check for YAML generation errors
         switch yamlResult {
@@ -439,8 +435,23 @@ class ConfigManager: DependencyInjectable, ObservableObject {
 
         case let .success(yamlString):
             do {
-                // Write to file
-                try yamlString.write(to: url, atomically: true, encoding: .utf8)
+                // Compare immediately before writing, on the same actor that publishes loads.
+                // An editor or snippet import must never replace a partially loaded menu.
+                if FileManager.default.fileExists(atPath: url.path) {
+                    let disk = try String(contentsOf: url, encoding: .utf8)
+                    guard let loadedSource, loadedSource.url == url, loadedSource.text.utf8.elementsEqual(disk.utf8) else {
+                        throw ConfigError.invalidYamlFormat(message: "The menu changed on disk or could not be loaded. Reload it before saving.", line: 1, column: 1)
+                    }
+                    let original = try parseYAML(disk).get()
+                    guard original == loadableMenuItems(original) else {
+                        throw ConfigError.invalidYamlFormat(message: "Some keys or hotkeys were skipped. Fix them in the YAML file and reload before saving.", line: 1, column: 1)
+                    }
+                    _ = try createBackup(of: url).get()
+                } else if loadedSource != nil {
+                    throw ConfigError.fileNotFound
+                }
+                try yamlString.write(to: url.resolvingSymlinksInPath(), atomically: true, encoding: .utf8)
+                loadedSource = (url, yamlString)
                 logger.info("Successfully saved \(items.count) menu items to \(url.path, privacy: .public)")
 
                 // Update the menu items on the main actor
@@ -452,6 +463,10 @@ class ConfigManager: DependencyInjectable, ObservableObject {
 
                 return .success(())
             } catch {
+                if let error = error as? ConfigError {
+                    lastError = error
+                    return .failure(error)
+                }
                 logger.error("Failed to save config: \(error.localizedDescription)")
 
                 let wrappedError = ConfigError.readFailed(underlying: error)
@@ -566,6 +581,13 @@ class ConfigManager: DependencyInjectable, ObservableObject {
     }
 
     func resolveConfigFileURL() -> URL? {
+        if let configURL {
+            return configURL
+        }
+        // SWIFTKEY_CONFIG names the config file and wins over the stored path
+        if let override = AppPaths.current.configOverride {
+            return createConfigIfNeeded(at: override)
+        }
         // Use the direct path
         if let url = settingsStore.configFileResolvedURL {
             logger.debug("Using direct path: \(url.path, privacy: .public)")
@@ -582,6 +604,26 @@ class ConfigManager: DependencyInjectable, ObservableObject {
             }
 
             return defaultConfigPath
+        }
+    }
+
+    /// Copies the bundled default config to `url` when no file is there yet.
+    private func createConfigIfNeeded(at url: URL) -> URL? {
+        if FileManager.default.fileExists(atPath: url.path) {
+            return url
+        }
+        guard let bundledConfigURL = Bundle.main.url(forResource: "menu", withExtension: "yaml") else {
+            logger.fault("Could not find bundled menu.yaml")
+            return nil
+        }
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: bundledConfigURL, to: url)
+            logger.info("Copied bundled config to \(url.path, privacy: .public)")
+            return url
+        } catch {
+            logger.error("Failed to create config at \(url.path, privacy: .public): \(error.localizedDescription)")
+            return nil
         }
     }
 
@@ -650,19 +692,30 @@ class ConfigManager: DependencyInjectable, ObservableObject {
         return (line, column)
     }
 
+    /// The items SwiftKey can use: an item whose key is not a key is left out, and a hotkey that
+    /// is not a hotkey is ignored. Each one is logged; the config editor shows them as issues.
+    /// One bad item never stops the rest of the config from loading.
+    func loadableMenuItems(_ items: [MenuItem]) -> [MenuItem] {
+        items.compactMap { item in
+            guard SequenceKey.normalize(item.key) != nil else {
+                logger.error("Skipped menu item '\(item.title)': \(ConfigValidator.invalidKeyMessage), found '\(item.key)'")
+                return nil
+            }
+            var item = item
+            if let hotkey = item.hotkey, let problem = HotkeyRules.problem(hotkey) {
+                logger.error("Ignored the hotkey of '\(item.title)': \(problem)")
+                item.hotkey = nil
+            }
+            if let submenu = item.submenu {
+                item.submenu = loadableMenuItems(submenu)
+            }
+            return item
+        }
+    }
+
     /// Validates menu items recursively using Result
     private func validateMenuItems(_ items: [MenuItem]) -> Result<Void, ConfigError> {
         for item in items {
-            // Validate key format (should be a single character)
-            if item.key.count != 1 {
-                logger.error("Invalid key format: \(item.key)")
-                return .failure(ConfigError.invalidYamlFormat(
-                    message: "Key must be a single character, found '\(item.key)'",
-                    line: 0,
-                    column: 0
-                ))
-            }
-
             // Validate title is not empty
             if item.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 logger.error("Empty title for key: \(item.key)")
@@ -695,16 +748,6 @@ class ConfigManager: DependencyInjectable, ObservableObject {
                 }
             }
 
-            // Validate hotkey format if present
-            if let hotkey = item.hotkey, !isValidHotkeyFormat(hotkey) {
-                logger.error("Invalid hotkey format: \(hotkey)")
-                return .failure(ConfigError.invalidYamlFormat(
-                    message: "Invalid hotkey format: '\(hotkey)' for key '\(item.key)'",
-                    line: 0,
-                    column: 0
-                ))
-            }
-
             // Recursively validate submenu if present
             if let submenu = item.submenu {
                 let result = validateMenuItems(submenu)
@@ -728,11 +771,18 @@ class ConfigManager: DependencyInjectable, ObservableObject {
             }
         }
 
+        if action.hasPrefix("micro://") {
+            // The id must not be empty; a missing or broken micro-app is a validation warning, not a load error.
+            return !action.dropFirst("micro://".count).trimmingCharacters(in: .whitespaces).isEmpty
+        }
+
+        if LauncherAction(action) != nil { return true }
         let validPrefixes = ["launch://", "open://", "shortcut://", "dynamic://"]
         return validPrefixes.contains { action.hasPrefix($0) }
     }
 
-    /// Validates shell commands for security and proper format
+    /// Validates the format of shell commands. Safety comes from approval: no command runs before
+    /// the person approved its exact text.
     private func validateShellCommand(_ command: String) -> Result<Void, ConfigError> {
         // Strip the "shell://" prefix
         let shellCmd = String(command.dropFirst("shell://".count)).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -745,17 +795,6 @@ class ConfigManager: DependencyInjectable, ObservableObject {
             ))
         }
 
-        // Check for blacklisted commands
-        let blacklistedPrefixes = ["rm -rf /", "sudo ", "> /", ">> /", "mkfs", "dd if=", ":(){ :|:& };:"]
-        for prefix in blacklistedPrefixes {
-            if shellCmd.hasPrefix(prefix) || shellCmd.contains(" " + prefix) {
-                return .failure(ConfigError.invalidShellCommand(
-                    message: "Shell command contains potentially dangerous operation",
-                    command: command
-                ))
-            }
-        }
-
         // Check command length to prevent very long commands
         if shellCmd.count > 1000 {
             return .failure(ConfigError.invalidShellCommand(
@@ -764,83 +803,6 @@ class ConfigManager: DependencyInjectable, ObservableObject {
             ))
         }
 
-        // Check for proper quoting
-        let quoteCount = shellCmd.filter { $0 == "\"" || $0 == "'" }.count
-        if quoteCount % 2 != 0 {
-            return .failure(ConfigError.invalidShellCommand(
-                message: "Shell command has unbalanced quotes",
-                command: command
-            ))
-        }
-
         return .success(())
-    }
-
-    /// Validates the hotkey format
-    private func isValidHotkeyFormat(_ hotkey: String) -> Bool {
-        // Simple validation for now - can be made more sophisticated
-        let components = hotkey.components(separatedBy: "+")
-
-        // Hotkey must have at least one component
-        guard !components.isEmpty else { return false }
-
-        // Check for valid modifiers
-        let validModifiers = ["cmd", "ctrl", "alt", "shift"]
-        // At least all but the last component should be valid modifiers
-        for i in 0 ..< (components.count - 1) {
-            if !validModifiers.contains(components[i].lowercased()) {
-                return false
-            }
-        }
-
-        return true
-    }
-}
-
-// MARK: - Error Types
-
-enum ConfigError: Error {
-    case fileNotFound
-    case accessDenied
-    case readFailed(underlying: Error)
-    case emptyFile
-    case emptyConfiguration
-    case invalidYamlFormat(message: String, line: Int, column: Int)
-    case missingRequiredField(field: String, context: String)
-    case typeMismatch(field: String, context: String)
-    case parsingFailed(underlying: Error)
-    case invalidShellCommand(message: String, command: String)
-    case unknown(underlying: Error)
-    case dependencyNotReady
-}
-
-extension ConfigError: LocalizedError {
-    var errorDescription: String? {
-        switch self {
-        case .fileNotFound:
-            return "Configuration file not found."
-        case .accessDenied:
-            return "Access to the configuration file was denied."
-        case let .readFailed(error):
-            return "Failed to read the configuration file: \(error.localizedDescription)"
-        case .emptyFile:
-            return "Configuration file is empty."
-        case .emptyConfiguration:
-            return "Configuration does not contain any menu items."
-        case let .invalidYamlFormat(message, line, column):
-            return "Invalid YAML format at line \(line), column \(column): \(message)"
-        case let .missingRequiredField(field, _):
-            return "Required field '\(field)' is missing in the configuration."
-        case let .typeMismatch(field, _):
-            return "Type mismatch for field '\(field)' in the configuration."
-        case let .parsingFailed(error):
-            return "Failed to parse the configuration: \(error.localizedDescription)"
-        case let .invalidShellCommand(message, command):
-            return "Invalid shell command: \(message) in '\(command)'"
-        case let .unknown(error):
-            return "Unknown error processing configuration: \(error.localizedDescription)"
-        case .dependencyNotReady:
-            return "Configuration manager dependencies are not ready."
-        }
     }
 }

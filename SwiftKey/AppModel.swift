@@ -1,3 +1,5 @@
+import SwiftKeyCore
+import SwiftKeyLauncher
 import AppKit
 import os
 import SwiftUI
@@ -17,6 +19,17 @@ struct MenuItem: Identifiable, Codable, Equatable {
     var hidden: Bool? // Hidden items aren't shown in UI but can be activated
     var submenu: [MenuItem]? // Optional nested submenu
     var hotkey: String? // Hotkey for the menu item
+    /// Made by an approved `dynamic://` script at run time, not read from the config file.
+    /// Never encoded, so it can't be set from YAML.
+    var isGenerated = false
+
+    /// This item and its submenu, marked as made by a dynamic script.
+    func markedGenerated() -> MenuItem {
+        var item = self
+        item.isGenerated = true
+        item.submenu = submenu?.map { $0.markedGenerated() }
+        return item
+    }
 
     var urlOpenConfiguration: NSWorkspace.OpenConfiguration {
         let config = NSWorkspace.OpenConfiguration()
@@ -87,23 +100,16 @@ struct MenuItem: Identifiable, Codable, Equatable {
     /// Computed property that creates a closure to perform the specified action.
     var actionClosure: (() -> Void)? {
         guard let action = action else { return nil }
+        if let tool = LauncherAction(action) {
+            return { Task { @MainActor in tool.run() } }
+        }
         if action.hasPrefix("launch://") {
-            let appPath = String(action.dropFirst("launch://".count))
+            let target = LaunchTarget(String(action.dropFirst("launch://".count)))
             return {
-                AppLogger.app.debug("Launching application at path: \(appPath)")
+                AppLogger.app.debug("Launching application: \(String(describing: target))")
 
                 Task { @MainActor in
-                    let expandedPath = (appPath as NSString).expandingTildeInPath
-                    let appURL = URL(fileURLWithPath: expandedPath)
-
-                    if FileManager.default.fileExists(atPath: appURL.path) {
-                        NSWorkspace.shared.openApplication(
-                            at: appURL, configuration: .init(), completionHandler: nil
-                        )
-                        AppLogger.app.debug("Successfully launched app at: \(appURL.path)")
-                    } else {
-                        AppLogger.app.error("Application not found or invalid at path: \(appPath, privacy: .public)")
-                    }
+                    if target.open() { Launcher.current?.playLaunchSound() }
                 }
             }
         }
@@ -116,8 +122,13 @@ struct MenuItem: Identifiable, Codable, Equatable {
                 // Use Task to handle async work and Main actor for UI
                 Task { @MainActor in
                     if let url = URL(string: urlString) {
-                        NSWorkspace.shared.open(url, configuration: urlOpenConfiguration)
-                        AppLogger.app.debug("Successfully opened URL: \(url)")
+                        if url.scheme?.lowercased() == "lowkey", let launcher = Launcher.current {
+                            await launcher.openLowkeySite(url, name: title)
+                            return
+                        }
+                        NSWorkspace.shared.open(url, configuration: urlOpenConfiguration, completionHandler: nil)
+                        Launcher.current?.playLaunchSound()
+                        AppLogger.app.debug("Submitted URL: \(url)")
                     } else {
                         AppLogger.app.error("Invalid URL: \(urlString)")
                     }
@@ -179,6 +190,14 @@ struct MenuItem: Identifiable, Codable, Equatable {
         return nil
     }
     
+    /// The micro-app id of a `micro://<id>` item; nil for every other action. A micro-app runs
+    /// through the micro-app flow, not through `actionClosure`.
+    var microAppID: String? {
+        guard let action, action.hasPrefix("micro://") else { return nil }
+        let id = String(action.dropFirst("micro://".count)).trimmingCharacters(in: .whitespaces)
+        return id.isEmpty ? nil : id
+    }
+
     var isExternalURL: Bool {
         guard let action = action else { return false }
         return action.hasPrefix("open://")
@@ -198,6 +217,7 @@ extension MenuItem {
     private static var nsImageCache = [String: NSImage]()
 
     var iconImage: Image {
+        if icon?.isEmpty != false, submenu != nil { return Image(systemName: "folder") }
         let cacheKey = generateIconCacheKey()
 
         if let cachedImage = Self.imageCache[cacheKey] {
@@ -210,8 +230,8 @@ extension MenuItem {
             return Image(systemName: icon)
         } else if let action = action {
             if action.hasPrefix("launch://") {
-                let appPath = String(action.dropFirst("launch://".count))
-                if let nsImage = getCachedAppIcon(appPath: appPath) {
+                let target = LaunchTarget(String(action.dropFirst("launch://".count)))
+                if let appPath = target.resolve()?.path, let nsImage = getCachedAppIcon(appPath: appPath) {
                     resultImage = Image(nsImage: nsImage)
                 } else {
                     resultImage = Image(systemName: "questionmark")
@@ -238,6 +258,23 @@ extension MenuItem {
                         }
                     }
                 }
+            } else if let tool = LauncherAction(action) {
+                let symbol: String = switch tool {
+                case .panel(.clipbawd): "list.clipboard"
+                case .panel(.chatta): "bubble.left.and.bubble.right"
+                case .panel(.schedule): "calendar"
+                case .panel(.emojja): "face.smiling"
+                case .panel(.windows): "macwindow.on.rectangle"
+                case .panel(.launcha): "magnifyingglass"
+                case .window: "macwindow"
+                case .layout: "rectangle.split.2x1"
+                case .legacyMenuImport: "list.bullet.indent"
+                }
+                resultImage = Image(systemName: symbol)
+            } else if action.hasPrefix("shell://") || action.hasPrefix("dynamic://") {
+                resultImage = Image(systemName: "terminal")
+            } else if action.hasPrefix("micro://") {
+                resultImage = Image(systemName: "shippingbox")
             } else if action.hasPrefix("shortcut://") {
                 let shortcutsCacheKey = "shortcuts"
                 if let appURL = NSWorkspace.shared.urlForApplication(

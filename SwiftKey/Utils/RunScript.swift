@@ -7,7 +7,6 @@ let sharedEnv = ProcessEnv.shared
 
 enum ScriptError: Error {
     case emptyCommand
-    case dangerousCommand(String)
     case executionFailed(Int32, String)
     case invalidShell
 
@@ -15,8 +14,6 @@ enum ScriptError: Error {
         switch self {
         case .emptyCommand:
             return "Empty command provided"
-        case let .dangerousCommand(cmd):
-            return "Potentially dangerous command rejected: \(cmd)"
         case let .executionFailed(status, message):
             return "Command failed with status \(status): \(message)"
         case .invalidShell:
@@ -55,15 +52,6 @@ func runScript(
         throw ScriptError.emptyCommand
     }
 
-    // Runtime security check - redundant with config-time check but provides defense in depth
-    let blacklistedPrefixes = ["rm -rf /", "sudo ", "> /", ">> /", "mkfs", "dd if="]
-    for prefix in blacklistedPrefixes {
-        if trimmedCommand.hasPrefix(prefix) || trimmedCommand.contains(" " + prefix) {
-            logger.error("Potentially dangerous command rejected: \(trimmedCommand)")
-            throw ScriptError.dangerousCommand(trimmedCommand)
-        }
-    }
-
     // Set up execution environment
     let swiftbarEnv = sharedEnv.systemEnvStr.merging(env) { current, _ in current }
     process.environment = swiftbarEnv.merging(ProcessInfo.processInfo.environment) { current, _ in current }
@@ -96,15 +84,6 @@ func runScript(
     guard !trimmedCommand.isEmpty else {
         logger.error("Empty command provided")
         throw ScriptError.emptyCommand
-    }
-
-    // Runtime security check - redundant with config-time check but provides defense in depth
-    let blacklistedPrefixes = ["rm -rf /", "sudo ", "> /", ">> /", "mkfs", "dd if="]
-    for prefix in blacklistedPrefixes {
-        if trimmedCommand.hasPrefix(prefix) || trimmedCommand.contains(" " + prefix) {
-            logger.error("Potentially dangerous command rejected: \(trimmedCommand)")
-            throw ScriptError.dangerousCommand(trimmedCommand)
-        }
     }
 
     // Set up execution environment
@@ -148,6 +127,32 @@ public struct ShellOutError: Swift.Error, CustomStringConvertible {
     }
 }
 
+// MARK: - Command line
+
+/// How a command from the config reaches the shell: as its text, so the command that runs is the
+/// one that was approved.
+enum ShellCommandLine {
+    /// The arguments of `zsh` for `script`. The text is the shell code as it is, except that one pair
+    /// of single quotes around the whole command (`'cd ~/x && git status'`, the form the README
+    /// shows) is removed. `args` are passed as positional parameters, so they never change how the
+    /// command is split.
+    static func arguments(for script: String, args: [String]) -> [String] {
+        let code = command(from: script)
+        if args.isEmpty { return ["-l", "-c", code] }
+        return ["-l", "-c", code + " \"$@\"", "zsh"] + args
+    }
+
+    /// The shell code of a command from the config.
+    static func command(from script: String) -> String {
+        let text = script.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.count >= 2, text.hasPrefix("'"), text.hasSuffix("'") else { return text }
+        let inner = text.dropFirst().dropLast()
+        // A quote inside means the outer pair does not wrap the whole command, as in `'a' 'b'`.
+        guard !inner.contains("'") else { return text }
+        return String(inner)
+    }
+}
+
 // MARK: - Private
 
 private extension Process {
@@ -160,7 +165,7 @@ private extension Process {
     ) async throws -> (out: String, err: String?) {
         let shell = "/bin/zsh"
         executableURL = URL(fileURLWithPath: shell)
-        arguments = ["-l", "-c", "\(script.escaped()) \(args.joined(separator: " "))"]
+        arguments = ShellCommandLine.arguments(for: script, args: args)
 
         guard let executableURL = executableURL, FileManager.default.fileExists(atPath: executableURL.path) else {
             logger.error("Shell executable not found: \(shell)")
@@ -173,35 +178,33 @@ private extension Process {
         let errorPipe = Pipe()
         standardError = errorPipe
 
-        // Create a Task to handle the process asynchronously
+        // A background job may inherit the shell's pipes. Don't wait for it to exit.
+        let output = try PipeDrain(outputPipe.fileHandleForReading)
+        let errors = try PipeDrain(errorPipe.fileHandleForReading)
         return try await withCheckedThrowingContinuation { continuation in
+            terminationHandler = { process in
+                let outputData = output.finish()
+                let errorData = errors.finish()
+                if process.terminationStatus != 0 {
+                    let errorMessage = String(data: errorData, encoding: .utf8) ?? "Unknown error"
+                    logger.error("Command failed with status \(process.terminationStatus): \(errorMessage)")
+                    continuation.resume(throwing: ShellOutError(
+                        terminationStatus: process.terminationStatus,
+                        errorData: errorData,
+                        outputData: outputData
+                    ))
+                } else {
+                    let out = String(data: outputData, encoding: .utf8) ?? ""
+                    let err = String(data: errorData, encoding: .utf8)
+                    continuation.resume(returning: (out: out, err: err))
+                }
+            }
             do {
                 try run()
-
-                // Create a Task to wait for the process to complete
-                Task {
-                    // Wait for process to exit asynchronously
-                    waitUntilExit()
-
-                    // Read output and error data
-                    let outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
-                    let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
-
-                    if terminationStatus != 0 {
-                        let errorMessage = String(data: errorData, encoding: .utf8) ?? "Unknown error"
-                        logger.error("Command failed with status \(self.terminationStatus): \(errorMessage)")
-                        continuation.resume(throwing: ShellOutError(
-                            terminationStatus: terminationStatus,
-                            errorData: errorData,
-                            outputData: outputData
-                        ))
-                    } else {
-                        let output = String(data: outputData, encoding: .utf8) ?? ""
-                        let err = String(data: errorData, encoding: .utf8)
-                        continuation.resume(returning: (out: output, err: err))
-                    }
-                }
             } catch {
+                terminationHandler = nil
+                _ = output.finish()
+                _ = errors.finish()
                 logger.error("Failed to run command: \(error.localizedDescription)")
                 continuation.resume(throwing: error)
             }
@@ -217,7 +220,7 @@ private extension Process {
     ) throws -> (out: String, err: String?) {
         let shell = "/bin/zsh"
         executableURL = URL(fileURLWithPath: shell)
-        arguments = ["-l", "-c", "\(script.escaped()) \(args.joined(separator: " "))"]
+        arguments = ShellCommandLine.arguments(for: script, args: args)
 
         guard let executableURL = executableURL, FileManager.default.fileExists(atPath: executableURL.path) else {
             logger.error("Shell executable not found: \(shell)")
@@ -341,5 +344,58 @@ private extension Data {
 
         // Remove trailing newline characters
         return output.trimmingCharacters(in: .newlines)
+    }
+}
+
+/// Serialize reads with the final drain after shell exit. The dispatch source retains
+/// the handle until cancellation, so a queued event never reads a reused descriptor.
+private final class PipeDrain: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "com.ameba.SwiftKey.pipe")
+    private let source: DispatchSourceRead
+    private let fd: Int32
+    private var bytes = Data()
+
+    init(_ handle: FileHandle) throws {
+        fd = handle.fileDescriptor
+        let flags = fcntl(fd, F_GETFL)
+        guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+        source.setEventHandler { [weak self] in self?.drain() }
+        source.setCancelHandler { try? handle.close() }
+        source.activate()
+    }
+
+    deinit { source.cancel() }
+
+    private func drain(limit: Int = 256 * 1024) {
+        guard !source.isCancelled else { return }
+        var remaining = limit
+        var buffer = [UInt8](repeating: 0, count: 65536)
+        while remaining > 0 {
+            let n = read(fd, &buffer, min(remaining, buffer.count))
+            if n < 0 && errno == EINTR { continue }
+            guard n > 0 else {
+                if n == 0 { source.cancel() }
+                return
+            }
+            bytes.append(contentsOf: buffer.prefix(n))
+            remaining -= n
+        }
+    }
+
+    func finish() -> Data {
+        queue.sync {
+            // Darwin reports the unread pipe bytes in st_size. Snapshot them at shell
+            // exit so even a continuously writing background job cannot delay completion.
+            if !source.isCancelled {
+                var info = stat()
+                if fstat(fd, &info) == 0 { drain(limit: Int(info.st_size)) }
+                else { drain() }
+            }
+            source.cancel()
+            return bytes
+        }
     }
 }

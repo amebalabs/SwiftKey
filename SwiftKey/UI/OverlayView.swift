@@ -1,4 +1,5 @@
 import AppKit
+import SwiftKeyLauncher
 import SwiftUI
 
 struct OverlayView: View {
@@ -7,8 +8,30 @@ struct OverlayView: View {
     @ObservedObject var state: MenuState
     @State private var errorMessage: String = ""
     @State private var altMode: Bool = false
+    @State private var screenSize: CGSize = NSScreen.main?.frame.size ?? CGSize(width: 800, height: 600)
 
-    init(state: MenuState) {
+    let schedule: MenuSchedule?
+
+    private var rootSchedule: MenuSchedule? {
+        guard state.menuStack.isEmpty, let schedule, !schedule.eventIDs.isEmpty else { return nil }
+        return schedule
+    }
+
+    @ViewBuilder private func events(above: Bool) -> some View {
+        if let schedule = rootSchedule, schedule.isAboveMenu == above {
+            MenuScheduleView(schedule: schedule, selected: state.selectedEventID) { id in
+                if schedule.perform(.openEvent, id: id) {
+                    NotificationCenter.default.post(name: .hideOverlay, object: nil)
+                } else {
+                    state.hint = "Event unavailable. Check My Schedule."
+                }
+            }
+        }
+    }
+
+    init(state: MenuState, schedule: MenuSchedule? = nil) {
+        self.schedule = schedule
+
         self.state = state
     }
 
@@ -24,10 +47,6 @@ struct OverlayView: View {
     let horizontalFixedHeight: CGFloat = 100
     let horizontalItemWidth: CGFloat = 180
     let horizontalItemSpacing: CGFloat = 8
-
-    var screenSize: CGSize {
-        NSScreen.main?.frame.size ?? CGSize(width: 800, height: 600)
-    }
 
     var verticalMaxHeight: CGFloat {
         screenSize.height * 2 / 3
@@ -60,6 +79,13 @@ struct OverlayView: View {
         return min(totalWidth, horizontalMaxWidth)
     }
 
+    private var menuHeight: CGFloat {
+        let horizontal = settings.useHorizontalOverlayLayout
+        guard rootSchedule != nil else { return horizontal ? horizontalFixedHeight : verticalContentHeight }
+        // Reserve the footer and insets inside the menu before placing adjacent calendar rows.
+        return (horizontal ? horizontalFixedHeight : calculateVerticalHeight()) + 40
+    }
+
     var body: some View {
         ZStack {
             // Main background with rounded corners
@@ -70,59 +96,76 @@ struct OverlayView: View {
                     RoundedRectangle(cornerRadius: 20, style: .continuous)
                 )
                 .opacity(0.9)
-            VStack(spacing: 10) {
-                Spacer()
-                if settings.useHorizontalOverlayLayout {
-                    HStack {
-                        Spacer()
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            LazyHGrid(
-                                rows: [GridItem(.flexible())],
-                                spacing: horizontalItemSpacing
-                            ) {
-                                ForEach(currentMenu) { item in
-                                    HorizontalMenuItemView(item: item, altMode: $altMode)
+            VStack(spacing: 0) {
+                events(above: true)
+                VStack(spacing: rootSchedule == nil ? 10 : 4) {
+                    Spacer(minLength: rootSchedule == nil ? nil : 0)
+                    if settings.useHorizontalOverlayLayout {
+                        HStack {
+                            Spacer()
+                            ScrollViewReader { proxy in
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    LazyHGrid(
+                                        rows: [GridItem(.flexible())],
+                                        spacing: horizontalItemSpacing
+                                    ) {
+                                        ForEach(currentMenu) { item in
+                                            HorizontalMenuItemView(item: item, altMode: $altMode)
+                                                .background(state.selectedID == item.id ? Color.accentColor.opacity(0.3) : .clear, in: RoundedRectangle(cornerRadius: 8))
+                                        }
+                                    }
+                                    .padding(.horizontal)
+                                }
+                                .onChange(of: state.selectedID) { _, id in
+                                    if let id { proxy.scrollTo(id, anchor: .center) }
                                 }
                             }
-                            .padding(.horizontal)
+                            .frame(width: horizontalContentWidth, height: horizontalFixedHeight)
+                            Spacer()
                         }
-                        .frame(width: horizontalContentWidth, height: horizontalFixedHeight)
-                        Spacer()
-                    }
-                } else {
-                    // Create container for vertical content with insets to prevent clipping at corners
-                    VStack {
-                        // Use a smaller size for the scrollable area to avoid hitting the corners
-                        ScrollView(.vertical, showsIndicators: false) {
-                            LazyVStack(spacing: 8) {
-                                ForEach(currentMenu) { item in
-                                    VerticalMenuItemView(item: item, altMode: $altMode)
+                    } else {
+                        // Create container for vertical content with insets to prevent clipping at corners
+                        VStack {
+                            // Use a smaller size for the scrollable area to avoid hitting the corners
+                            ScrollViewReader { proxy in
+                                ScrollView(.vertical, showsIndicators: false) {
+                                    LazyVStack(spacing: 8) {
+                                        ForEach(currentMenu) { item in
+                                            VerticalMenuItemView(item: item, altMode: $altMode)
+                                                .background(state.selectedID == item.id ? Color.accentColor.opacity(0.3) : .clear, in: RoundedRectangle(cornerRadius: 8))
+                                        }
+                                    }
+                                    .padding(.vertical, 12)
+                                }
+                                .onChange(of: state.selectedID) { _, id in
+                                    if let id { proxy.scrollTo(id, anchor: .center) }
                                 }
                             }
-                            .padding(.vertical, 12)
+                            // Make scrollable content slightly smaller to avoid corners
+                            .padding(.top, currentMenu.count > 5 ? 8 : 0)
+                            .padding(.bottom, currentMenu.count > 5 ? 8 : 0)
                         }
-                        // Make scrollable content slightly smaller to avoid corners
-                        .padding(.top, currentMenu.count > 5 ? 8 : 0)
-                        .padding(.bottom, currentMenu.count > 5 ? 8 : 0)
+                        .padding(.horizontal, 16)
+                        // Calculate the appropriate height based on menu size
+                        .frame(
+                            width: verticalContentFixedWidth,
+                            height: calculateVerticalHeight(),
+                            alignment: .top
+                        )
                     }
-                    .padding(.horizontal, 16)
-                    // Calculate the appropriate height based on menu size
-                    .frame(
-                        width: verticalContentFixedWidth,
-                        height: calculateVerticalHeight(),
-                        alignment: .top
-                    )
+                    if !errorMessage.isEmpty {
+                        Text(errorMessage)
+                            .foregroundColor(.red)
+                            .padding(.bottom, 8)
+                    } else {
+                        Text(state.hint ?? rootSchedule?.shortcutHint(for: state.selectedEventID) ?? state.breadcrumbText)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .padding(.bottom, 8)
+                    }
                 }
-                if !errorMessage.isEmpty {
-                    Text(errorMessage)
-                        .foregroundColor(.red)
-                        .padding(.bottom, 8)
-                } else {
-                    Text(state.breadcrumbText)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .padding(.bottom, 8)
-                }
+                .frame(height: menuHeight)
+                events(above: false)
             }
         }
         .background(
@@ -135,8 +178,8 @@ struct OverlayView: View {
         .detectOptionKey(isPressed: $altMode)
         // Set overall frame based on the current layout.
         .frame(
-            width: settings.useHorizontalOverlayLayout ? horizontalContentWidth : verticalContentFixedWidth,
-            height: settings.useHorizontalOverlayLayout ? horizontalFixedHeight : verticalContentHeight
+            width: settings.useHorizontalOverlayLayout ? max(horizontalContentWidth, rootSchedule == nil ? 0 : 340) : verticalContentFixedWidth,
+            height: menuHeight + (rootSchedule?.height ?? 0)
         )
         // Center the overlay in its container.
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
@@ -146,6 +189,12 @@ struct OverlayView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .hideOverlay)) { _ in
             altMode = false
+        }
+        .onAppear {
+            screenSize = NSScreen.main?.frame.size ?? CGSize(width: 800, height: 600)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
+            screenSize = NSScreen.main?.frame.size ?? CGSize(width: 800, height: 600)
         }
     }
 
@@ -205,7 +254,7 @@ struct OverlayView: View {
 struct MenuItemIconView: View {
     let item: MenuItem
     let size: CGFloat
-    @State private var refreshToggle = false
+    @State private var iconVersion: Int = 0
 
     var body: some View {
         Group {
@@ -219,10 +268,10 @@ struct MenuItemIconView: View {
                     .opacity(0.9)
             }
         }
-        .id("\(item.id)_\(refreshToggle)")
+        .id("\(item.id)_\(iconVersion)")
         .onReceive(NotificationCenter.default.publisher(for: .menuIconUpdated)) { notification in
             if let id = notification.userInfo?["id"] as? UUID, id == item.id {
-                refreshToggle.toggle()
+                iconVersion += 1
             }
         }
     }
@@ -258,9 +307,12 @@ struct VerticalMenuItemView: View {
                     .font(.system(size: 14, weight: .medium))
                     .foregroundColor(.primary)
 
-                Text(item.key)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(.secondary)
+                HStack(spacing: 4) {
+                    Text(item.key)
+                        .font(.system(size: 12, weight: .semibold))
+                    KeyHintView(key: item.key)
+                }
+                .foregroundColor(.secondary)
             }
 
             Spacer()
@@ -301,7 +353,10 @@ struct HorizontalMenuItemView: View {
             ZStack(alignment: .topTrailing) {
                 MenuItemIconView(item: item, size: 60)
 
-                Text(item.key)
+                HStack(spacing: 3) {
+                    Text(item.key)
+                    KeyHintView(key: item.key)
+                }
                     .font(.caption)
                     .padding(6)
                     .background(altMode && item.submenu != nil ? Color.red.opacity(0.7) : Color.black.opacity(0.7))

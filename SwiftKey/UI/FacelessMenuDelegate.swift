@@ -1,3 +1,4 @@
+import SwiftKeyLauncher
 import AppKit
 
 class FacelessMenuController: DependencyInjectable {
@@ -13,6 +14,21 @@ class FacelessMenuController: DependencyInjectable {
     var menuState: MenuState!
     var settingsStore: SettingsStore!
     var keyboardManager: KeyboardManager!
+
+    deinit {
+        cleanup()
+    }
+
+    private func cleanup() {
+        sessionTimer?.invalidate()
+        sessionTimer = nil
+        animationTimer?.invalidate()
+        animationTimer = nil
+        if let monitor = localMonitor {
+            NSEvent.removeMonitor(monitor)
+            localMonitor = nil
+        }
+    }
 
     init(
         rootMenu: [MenuItem],
@@ -38,6 +54,7 @@ class FacelessMenuController: DependencyInjectable {
 
     func updateStatusItem() {
         Task { @MainActor in
+            statusItem.isVisible = sessionActive || !(Launcher.current?.showsMenuBarIcon ?? false)
             let imageConfig = NSImage.SymbolConfiguration(pointSize: 20, weight: .medium, scale: .small)
             if sessionActive {
                 statusItem.button?.title = ""
@@ -96,6 +113,7 @@ class FacelessMenuController: DependencyInjectable {
     func startSession() {
         guard !sessionActive else { return }
         sessionActive = true
+        Task { @MainActor in Launcher.current?.menuVisibilityChanged(true) }
         NSApp.activate(ignoringOtherApps: true)
         startAnimationTimer()
         updateStatusItem()
@@ -103,7 +121,7 @@ class FacelessMenuController: DependencyInjectable {
 
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self = self,
-                  let key = englishCharactersForKeyEvent(event: event),
+                  let key = MainActor.assumeIsolated({ KeyTranslator.keyName(for: event) }),
                   !key.isEmpty else { return event }
 
             // Spawn a Task to handle the key press asynchronously
@@ -141,6 +159,7 @@ class FacelessMenuController: DependencyInjectable {
     }
 
     func endSession() {
+        if sessionActive { Task { @MainActor in Launcher.current?.menuVisibilityChanged(false) } }
         sessionActive = false
         if let monitor = localMonitor {
             NSEvent.removeMonitor(monitor)
@@ -151,8 +170,7 @@ class FacelessMenuController: DependencyInjectable {
         sessionTimer?.invalidate()
         sessionTimer = nil
         Task { @MainActor in
-            menuState.menuStack = []
-            menuState.breadcrumbs = []
+            menuState.reset()
         }
         updateStatusItem()
     }

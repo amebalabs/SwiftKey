@@ -1,0 +1,167 @@
+---
+format: ting.microapp/2
+name: Calendar capture
+description: Review a one-off event and open it in Apple Calendar to import.
+icon: calendar
+remember: false
+input: none
+params:
+  - name: title
+    type: text
+    required: true
+    prompt: Event title
+  - name: start
+    type: text
+    required: false
+    default: ""
+    prompt: Start (YYYY-MM-DD HH:MM, empty = now)
+  - name: duration
+    type: text
+    required: false
+    default: "30"
+    prompt: Duration in minutes
+steps:
+  - python: |
+      import calendar, json, os, re, sys, time
+      from datetime import datetime
+
+      # Times are in the Mac's current zone: the system localtime of the time module.
+      def wall_of(seconds):
+          return tuple(time.localtime(seconds)[:5])
+
+      errors = []
+      title = os.environ["TING_TITLE"].strip()
+      if not title or any(ord(char) < 32 or ord(char) == 127 for char in title):
+          errors.append("Title: enter a nonempty, single-line event title.")
+
+      start = os.environ["TING_START"].strip()
+      start_utc = None
+      if not start:
+          start_utc = int(time.time()) // 60 * 60
+      elif not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}", start):
+          errors.append("Start: enter YYYY-MM-DD HH:MM (24-hour time), or leave it empty for now.")
+      else:
+          try:
+              wall = datetime.strptime(start, "%Y-%m-%d %H:%M").timetuple()[:5]
+          except ValueError:
+              errors.append("Start: enter a valid calendar date and time.")
+          else:
+              try:
+                  # Every UTC offset in use within a day of the wall time; a wall time that
+                  # maps back to itself under none is skipped, under two occurs twice.
+                  naive = calendar.timegm(wall + (0, 0, 0, 0))
+                  offsets = {time.localtime(naive + hours * 3600).tm_gmtoff for hours in range(-26, 27, 2)}
+                  candidates = {naive - offset for offset in offsets if wall_of(naive - offset) == wall}
+              except (OverflowError, OSError, ValueError):
+                  candidates = None
+              if candidates is None:
+                  errors.append("Start: the time is outside the supported date range.")
+              elif not candidates:
+                  errors.append("Start: that local time is skipped by a clock change. Choose another time.")
+              elif len(candidates) != 1:
+                  errors.append("Start: that local time occurs twice because of a clock change. Choose another time.")
+              else:
+                  start_utc = candidates.pop()
+
+      duration = os.environ["TING_DURATION"].strip() or "30"
+      minutes = int(duration) if re.fullmatch(r"[0-9]{1,4}", duration) else 0
+      if not 1 <= minutes <= 1440:
+          errors.append("Duration: enter a whole-minute duration between 1 and 1440.")
+
+      if errors:
+          sys.exit("\n".join(errors))
+
+      end_utc = start_utc + minutes * 60
+
+      def local_label(seconds):
+          local = time.localtime(seconds)
+          offset = local.tm_gmtoff
+          sign = "-" if offset < 0 else "+"
+          hours, rest = divmod(abs(offset) // 60, 60)
+          label = "%04d-%02d-%02d %02d:%02d" % tuple(local[:5])
+          return f"{label} ({local.tm_zone}, UTC{sign}{hours:02d}{rest:02d})"
+
+      def ics_time(seconds):
+          utc = time.gmtime(seconds)
+          if not 1 <= utc.tm_year <= 9999:
+              raise OverflowError
+          return "%04d%02d%02dT%02d%02d%02dZ" % tuple(utc[:6])
+
+      try:
+          review = "\n".join([
+              title, "",
+              f"Start: {local_label(start_utc)}",
+              f"End:   {local_label(end_utc)}",
+              f"Duration: {minutes} min", "",
+              "Continue opens Apple Calendar. Import there to save the event.",
+          ])
+          draft = {"title": title, "start": ics_time(start_utc), "end": ics_time(end_utc), "review": review}
+      except (OverflowError, OSError, ValueError):
+          sys.exit("Start: the start or end is outside the supported date range.")
+      print(json.dumps(draft))
+    id: draft
+  - json: review
+  - preview: text
+  - python: |
+      import json, os, re, shutil, stat, sys, tempfile, time, uuid
+      from pathlib import Path
+
+      draft = json.load(sys.stdin)
+      title = re.sub(r"[\\;,]", lambda match: "\\" + match[0], draft["title"])
+
+      def fold_line(line):
+          # Continuation space counts toward the 75-octet limit.
+          parts, part = [], bytearray()
+          for char in line:
+              encoded = char.encode("utf-8")
+              if len(part) + len(encoded) > 75:
+                  parts.append(bytes(part))
+                  part = bytearray(b" ")
+              part.extend(encoded)
+          parts.append(bytes(part))
+          return b"\r\n".join(parts)
+
+      lines = [
+          "BEGIN:VCALENDAR", "VERSION:2.0",
+          "PRODID:-//io.bobuk.ting//Calendar Capture//EN",
+          "BEGIN:VEVENT", f"UID:{uuid.uuid4()}@io.bobuk.ting",
+          time.strftime("DTSTAMP:%Y%m%dT%H%M%SZ", time.gmtime()),
+          "DTSTART:" + draft["start"], "DTEND:" + draft["end"],
+          "SUMMARY:" + title, "END:VEVENT", "END:VCALENDAR",
+      ]
+      data = b"\r\n".join(map(fold_line, lines)) + b"\r\n"
+
+      prefix = "io.bobuk.ting.calendar-"
+      base = Path(tempfile.gettempdir())
+      cutoff = time.time() - 86400
+      # Keep recent drafts available for Calendar.
+      draft_name = re.compile(re.escape(prefix) + r"[a-z0-9_]{8}")
+      try:
+          with os.scandir(base) as entries:
+              for entry in entries:
+                  if not draft_name.fullmatch(entry.name):
+                      continue
+                  try:
+                      info = entry.stat(follow_symlinks=False)
+                  except OSError:
+                      continue
+                  if (stat.S_ISDIR(info.st_mode)
+                          and stat.S_IMODE(info.st_mode) == 0o700
+                          and info.st_uid == os.getuid()
+                          and info.st_mtime < cutoff):
+                      shutil.rmtree(entry.path, ignore_errors=True)
+      except OSError:
+          pass
+
+      try:
+          directory = Path(tempfile.mkdtemp(prefix=prefix, dir=base))
+          target = directory / "event.ics"
+          flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+          with os.fdopen(os.open(target, flags, 0o600), "wb") as file:
+              file.write(data)
+      except OSError:
+          sys.exit("Could not write the temporary Calendar draft.")
+      print(target)
+    stdin: ${steps.draft}
+  - open: ${input}
+    app: Calendar
