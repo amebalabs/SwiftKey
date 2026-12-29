@@ -32,7 +32,7 @@ jobs:
 
   build:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 30
     outputs:
       build_number: ${{ steps.get_versions.outputs.BUILD_NUMBER }}
@@ -70,6 +70,10 @@ jobs:
           echo "VERSION: ${VERSION}"
           echo "IS_RELEASE: ${IS_RELEASE}"
 
+      # LiveModelServer requires an Apple Intelligence model on a physical Mac.
+      - name: Test core and launcher
+        run: swift test --package-path Packages/SwiftKeyCore --filter 'SwiftKey(Core|Launcher)Tests'
+
       - name: Build Application
         env:
           MARKETING_VERSION: ${{ steps.get_versions.outputs.VERSION }}
@@ -103,8 +107,9 @@ jobs:
           retention-days: 5
 
   sign:
+    if: github.event_name == 'push'
     needs: build
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v6
       - name: Download Unsigned App
@@ -135,7 +140,7 @@ jobs:
 
   notarize:
     needs: sign
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v6
       - name: Download Signed App
@@ -166,7 +171,7 @@ jobs:
   release:
     needs: [build, notarize, verify-release-notes]
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v6
         with:
@@ -273,7 +278,8 @@ jobs:
           cat "docs/release-notes/${TAG}.md" >> "$TEMP_FILE"
           echo "" >> "$TEMP_FILE"
           if [ -f "CHANGELOG.md" ]; then
-            cat "CHANGELOG.md" >> "$TEMP_FILE"
+            # The release notes replace the draft at the top of the changelog.
+            awk 'NR == 1 && /^# Unreleased$/ { draft=1; next } /^# / { draft=0 } !draft' CHANGELOG.md >> "$TEMP_FILE"
           fi
           mv "$TEMP_FILE" "CHANGELOG.md"
           
@@ -307,6 +313,7 @@ jobs:
           git commit -m "docs: update CHANGELOG.md, appcast and Homebrew formula for ${TAG}" || echo "Nothing to commit"
           # Instead of pushing directly to protected main, create a branch and push for a PR
           BRANCH="release-docs-${TAG}"
+          if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]; then BRANCH="${BRANCH}-${GITHUB_RUN_ATTEMPT}"; fi
           git checkout -b "$BRANCH"
           git push origin "$BRANCH"
           echo "Created branch $BRANCH. Please open a PR manually if required."
